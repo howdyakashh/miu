@@ -1,63 +1,49 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
+import { execFileSync, spawnSync } from 'node:child_process';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { siteDomain, worktreeSlot, renameSites, claimSlot, releaseSlot, busySlots, lockFile, portOffset, redisDb, slotOk } from '../lib/slots.mjs';
+import { slotOf, laneOf, renameSites, portOffset, redisDb } from '../lib/slots.mjs';
+import { siteDomain } from '../lib/lane.mjs';
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'miu-slots-'));
-// A pid that is certainly not running: a child that already exited.
-const deadPid = () => spawnSync(process.execPath, ['-e', '0']).pid;
+const LANE_MJS = path.resolve(import.meta.dirname, '../lib/lane.mjs');
+const laneFor = (args, lane = '') => {
+  const { QA_LANE, ...env } = process.env;
+  return execFileSync(process.execPath, ['--input-type=module', '-e', `const { LANE } = await import(${JSON.stringify(LANE_MJS)}); console.log(JSON.stringify([LANE, process.env.QA_LANE ?? null]));`, '--', ...args], { encoding: 'utf8', env: lane ? { ...env, QA_LANE: lane } : env }).trim();
+};
 
-test('slot 1 keeps the names Miu had before slots', () => {
-  assert.equal(siteDomain('pr', 1), 'qa-pr.rex');
-  assert.equal(siteDomain('dev', 1), 'qa-dev.rex');
-  assert.equal(worktreeSlot('pr', 1), 'pr');
+test('slot 1 keeps the names, ports and database Miu had before lanes', () => {
+  assert.equal(slotOf(''), 1);
+  assert.equal(slotOf('1'), 1);
+  assert.equal(laneOf(1), '');
+  assert.equal(siteDomain('pr', laneOf(1)), 'qa-pr.rex');
   assert.equal(portOffset(1), 0);
   assert.equal(redisDb(1), 0);
 });
 
-test('other slots get their own sites, worktrees, ports and Redis database', () => {
-  assert.equal(siteDomain('pr', 2), 'qa-pr-2.rex');
-  assert.equal(siteDomain('dev', 3), 'qa-dev-3.rex');
-  assert.equal(siteDomain('fix', 2), 'qa-fix.rex');
-  assert.equal(worktreeSlot('check', 2), 'check-2');
+test('other slots get their own sites, ports and Redis database', () => {
+  assert.equal(slotOf('2'), 2);
+  assert.equal(slotOf('3'), 3);
+  assert.equal(siteDomain('pr', laneOf(2)), 'qa-pr-2.rex');
+  assert.equal(siteDomain('dev', laneOf(3)), 'qa-dev-3.rex');
   assert.equal(portOffset(2), 20);
   assert.equal(redisDb(3), 2);
-  assert.ok(slotOk(3) && !slotOk(0) && !slotOk(4) && !slotOk(1.5));
+});
+
+test('a lane with a name of its own, or past Redis\'s 16 databases, uses the first', () => {
+  for (const lane of ['blue', '0', '17', '2b']) assert.equal(slotOf(lane), 1, lane);
 });
 
 test('instructions name the run\'s own sites', () => {
   const t = 'Use `qa-dev.rex` first, then qa-pr.rex; qa-fix.rex stays.';
-  assert.equal(renameSites(t, 1), t);
-  assert.equal(renameSites(t, 2), 'Use `qa-dev-2.rex` first, then qa-pr-2.rex; qa-fix.rex stays.');
+  assert.equal(renameSites(t, ''), t);
+  assert.equal(renameSites(t, '2'), 'Use `qa-dev-2.rex` first, then qa-pr-2.rex; qa-fix.rex stays.');
 });
 
-test('two runs never hold the same slot', () => {
-  const cache = tmp();
-  assert.equal(claimSlot(cache, null, process.pid), 1);
-  // Another live process asking for any slot gets the next one.
-  assert.equal(claimSlot(cache, null, process.ppid), 2);
-  // Asking for a held slot gets nothing.
-  assert.equal(claimSlot(cache, 1, process.ppid), null);
-  assert.deepEqual([...busySlots(cache)].sort(), [1, 2]);
-  releaseSlot(cache, 1, process.pid);
-  assert.ok(!fs.existsSync(lockFile(cache, 1)));
-  assert.deepEqual([...busySlots(cache)], [2]);
-});
-
-test('a dead run\'s slot is taken over', () => {
-  const cache = tmp();
-  fs.writeFileSync(lockFile(cache, 1), String(deadPid()));
-  assert.equal(busySlots(cache).size, 0);
-  assert.equal(claimSlot(cache, 1, process.pid), 1);
-  assert.equal(fs.readFileSync(lockFile(cache, 1), 'utf8'), String(process.pid));
-});
-
-test('release leaves another run\'s lock alone', () => {
-  const cache = tmp();
-  claimSlot(cache, 2, process.ppid);
-  releaseSlot(cache, 2, process.pid);
-  assert.ok(fs.existsSync(lockFile(cache, 2)));
+test('qa-run --slot picks the lane, for the run and what it starts', () => {
+  assert.equal(laneFor(['--slot', '2']), '["2","2"]');
+  assert.equal(laneFor(['--slot', '1'], '2'), '["",null]');
+  assert.equal(laneFor([], '3'), '["3","3"]');
+  const bad = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(LANE_MJS)})`, '--', '--slot', '4'], { encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+  assert.match(bad.stderr, /--slot must be 1, 2 or 3/);
 });

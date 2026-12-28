@@ -1,0 +1,550 @@
+#!/usr/bin/env bash
+# Deploy Miu side by side, as root: each commit in a folder of its own,
+# /srv/miu a symlink to the current one.
+#
+#   miu-release deploy <commit|branch|tag> [--no-restart]
+#   miu-release rollback        back to the release before the current one
+#   miu-release worker          install the current release's CI worker
+#   miu-release status
+#
+# deploy fetches the commit into /srv/miu-releases/repo.git, builds it in
+# /srv/miu-releases/<sha> (its files, then npm ci, then a check that every
+# module and import it names is there), and only then switches /srv/miu to it
+# with one rename. The CI worker (bin/miu-sandbox-ci, bin/miu-ci-mirror) goes
+# to /usr/local/lib/miu/versions/<sha>, behind the same kind of switch. Then
+# miu.service restarts. A release whose bin/miu-release differs from this one
+# replaces /usr/local/lib/miu/miu-release with it after the build, and that
+# copy does the rest of the deploy.
+#
+# A restart does not stop a test or a CI job: the unit stops its main process
+# only (KillMode=process), each run keeps the release folder it started from,
+# and the next dashboard takes up what is still going (docs/install.md,
+# "Updating"). So a deploy does not wait for runs to end.
+#
+# runs/, .cache/ and .agent-codex/ live in /srv/miu-data; each release links
+# them, so /srv/miu/runs and /srv/miu/.cache name the same folders in every
+# release. The first deploy moves them there from a /srv/miu that is still a
+# folder, with the service stopped, and keeps that folder as a release, for
+# rollback. That one time it waits until no run is going.
+#
+# The last 3 releases stay (MIU_KEEP), and any release a process still runs from.
+set -Eeuo pipefail   # -E: the ERR trap in convert() also covers the functions it calls
+
+APP=${MIU_APP:-/srv/miu}
+RELEASES=${MIU_RELEASES:-/srv/miu-releases}
+DATA=${MIU_DATA:-/srv/miu-data}
+LIB=${MIU_LIB:-/usr/local/lib/miu}
+KEEP=${MIU_KEEP:-3}
+SERVICE=${MIU_SERVICE:-miu.service}
+MIU_USER=${MIU_USER:-miu}
+URL=${MIU_URL:-http://127.0.0.1:4747/}
+export PATH="${MIU_NODE_BIN:-/opt/miu/node/bin}:$PATH"
+SHARED=(runs .cache .agent-codex)
+UNIT_DIR=${MIU_UNIT_DIR:-/etc/systemd/system}
+CERTUTIL=${MIU_CERTUTIL:-/usr/bin/certutil}
+REPO=$RELEASES/repo.git
+# Root owns every release and worker file; the tests run as someone else.
+OWN=(-o root -g root); [ -z "${MIU_RELEASE_TEST:-}" ] || OWN=()
+HISTORY=$RELEASES/history
+
+say() { printf '==> %s\n' "$*" >&2; }
+die() { printf 'miu-release: %s\n' "$*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || [ -n "${MIU_RELEASE_TEST:-}" ] || die "run it as root"
+# Not from inside a release: this process would count as one that runs from it.
+cd /
+BUILD_TMP=""
+trap '[ -z "$BUILD_TMP" ] || rm -rf "$BUILD_TMP"' EXIT
+CONVERTED=0
+
+# One deploy at a time. A deploy handed on to the release's own copy of this
+# script (below) keeps the lock it took: fd 8 goes with the exec, and flock on
+# it again returns at once. Anything else opens the lock and waits for it.
+# MIU_RELEASE_HANDOFF only stops a second hand-on; it never skips the lock.
+HANDED_ON=${MIU_RELEASE_HANDOFF:-}
+unset MIU_RELEASE_HANDOFF
+install -d -m 0755 "$RELEASES"
+[ "$(readlink /proc/self/fd/8 2>/dev/null)" = "$(readlink -f "$RELEASES/.lock")" ] || exec 8>"$RELEASES/.lock"
+flock -w 600 8 || die "another deploy holds $RELEASES/.lock"
+
+# The release /srv/miu points at, by folder name; empty before the first deploy.
+current() { [ -L "$APP" ] && basename "$(readlink "$APP")" || true; }
+# Point link at target with one rename: a process sees the old or the new one.
+flip() {
+  local link=$1 target=$2 tmp
+  tmp="$(dirname "$link")/.$(basename "$link").new.$$"
+  ln -sfn "$target" "$tmp"
+  mv -Tf "$tmp" "$link"
+}
+# Releases in the order they were made current, oldest first, each once.
+made_current() { [ -f "$HISTORY" ] && awk '{ print $2 }' "$HISTORY" | tac | awk '!seen[$0]++' | tac || true; }
+record() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$1" >> "$HISTORY"; }
+
+ensure_repo() {
+  [ -d "$REPO" ] || git init -q --bare "$REPO"
+  local url=${MIU_REPO_URL:-}
+  [ -n "$url" ] || url=$(git -C "$REPO" remote get-url origin 2>/dev/null || true)
+  [ -n "$url" ] || { [ -d "$APP/.git" ] && url=$(git -C "$APP" remote get-url origin 2>/dev/null || true); }
+  [ -n "$url" ] || die "no repository to fetch Miu from: set MIU_REPO_URL"
+  git -C "$REPO" remote remove origin 2>/dev/null || true
+  git -C "$REPO" remote add origin "$url"
+}
+
+# A full commit sha for what to deploy.
+resolve() {
+  local want=$1
+  [[ $want =~ ^[A-Za-z0-9._/-]+$ && $want != -* ]] || die "not a commit, branch or tag: $want"
+  if [[ $want =~ ^[0-9a-f]{7,40}$ ]] && git -C "$REPO" rev-parse -q --verify "$want^{commit}" 2>/dev/null; then return; fi
+  git -C "$REPO" fetch -q --no-tags origin "+$want:refs/miu-release/want" || die "could not fetch $want"
+  git -C "$REPO" rev-parse --verify -q "refs/miu-release/want^{commit}" || die "$want is not a commit"
+}
+
+# Compare against a fresh Git archive, including paths added on the server.
+# Read only shipped files, and compare symlinks without following them.
+verify_tree() (
+  local dir=$1 sha=$2 layout=$3 expected
+  [ -d "$dir" ] && [ ! -L "$dir" ] || die "release folder is missing or is a symlink: $dir"
+  expected=$(mktemp -d "$RELEASES/.verify-XXXXXX")
+  trap 'rm -rf "$expected"' EXIT
+  git -C "$REPO" archive --format=tar "$sha" | tar -x -C "$expected" || die "cannot read the Git manifest for $sha"
+  if [ "$layout" != checkout ]; then
+    [ -f "$dir/.miu-release-ok" ] && [ ! -L "$dir/.miu-release-ok" ] || die "release $sha has no valid build marker in $dir"
+    local e
+    for e in "${SHARED[@]}"; do
+      [ -L "$dir/$e" ] && [ "$(readlink "$dir/$e")" = "$DATA/$e" ] || die "release $sha has a changed shared-data link: $dir/$e"
+    done
+  fi
+  if [ "$layout" = archive ]; then
+    [ -f "$dir/REVISION" ] && [ ! -L "$dir/REVISION" ] && cmp -s "$dir/REVISION" <(printf '%s\n' "$sha") || die "release $sha has a missing or changed REVISION in $dir"
+  fi
+  node --input-type=module - "$dir" "$expected" "$layout" "${SHARED[@]}" <<'JS' || die "release $sha differs from its Git manifest in $dir; save and review local changes before retrying"
+import fs from 'node:fs';
+import path from 'node:path';
+
+const [actual, expected, layout, ...shared] = process.argv.slice(2);
+const generated = new Set([...shared, 'node_modules']);
+if (layout !== 'archive') generated.add('.git');
+if (layout !== 'checkout') generated.add('.miu-release-ok');
+if (layout === 'archive') generated.add('REVISION');
+
+function drift(name, why) {
+  console.error(`${why}: ${JSON.stringify(name)}`);
+  process.exitCode = 1;
+}
+
+function compare(dir = '') {
+  const names = fs.readdirSync(path.join(expected, dir));
+  const extras = new Set(fs.readdirSync(path.join(actual, dir)));
+  for (const name of names) {
+    const rel = path.join(dir, name);
+    if (!extras.delete(name)) { drift(rel, 'Missing'); continue; }
+    const a = path.join(actual, rel), b = path.join(expected, rel);
+    const have = fs.lstatSync(a), want = fs.lstatSync(b);
+    if (want.isDirectory() && have.isDirectory()) compare(rel);
+    else if (want.isSymbolicLink() && have.isSymbolicLink()) {
+      if (!fs.readlinkSync(a, { encoding: 'buffer' }).equals(fs.readlinkSync(b, { encoding: 'buffer' }))) drift(rel, 'Changed symlink');
+    } else if (want.isFile() && have.isFile()) {
+      if ((have.mode & 0o111) !== (want.mode & 0o111)) drift(rel, 'Changed executable permission');
+      if (have.size !== want.size || !fs.readFileSync(a).equals(fs.readFileSync(b))) drift(rel, 'Changed file');
+    } else drift(rel, 'Changed file type');
+  }
+  for (const name of extras) {
+    if (dir || !generated.has(name)) drift(path.join(dir, name), 'Unexpected path');
+  }
+}
+compare();
+JS
+)
+
+release_commit() {
+  [[ $1 =~ ^([0-9a-f]{40})(-legacy-[0-9]{8}T[0-9]{6}Z)?$ ]] || return 1
+  printf '%s\n' "${BASH_REMATCH[1]}"
+}
+
+verify_release() {
+  local name=$1 sha=$2 dir=$RELEASES/$1 layout=archive
+  if [ ! -e "$dir/REVISION" ] && [ ! -L "$dir/REVISION" ] && [ -e "$dir/.git" ] && [ "$(git -C "$dir" rev-parse --verify HEAD 2>/dev/null || true)" = "$sha" ]; then layout=converted; fi
+  verify_tree "$dir" "$sha" "$layout"
+}
+
+verify_upgrade() {
+  local target=$1 name sha
+  if [ -L "$APP" ]; then
+    name=$(current)
+    sha=$(release_commit "$name") || die "cannot identify the current release $name; resolve its revision before deploying"
+    [ "$(readlink -f "$APP")" = "$(readlink -f "$RELEASES")/$name" ] || die "$APP does not point to the release folder $RELEASES/$name"
+    verify_release "$name" "$sha"
+  elif [ -d "$APP" ]; then
+    sha=$(git -C "$APP" rev-parse --verify HEAD 2>/dev/null) || die "cannot identify the revision of $APP; preserve the folder and recover its Git revision before deploying"
+    verify_tree "$APP" "$sha" checkout
+  else
+    return 0
+  fi
+  git -C "$REPO" merge-base --is-ancestor "$sha" "$target" || die "cannot deploy $target over $sha: the target does not descend from the current release. Use rollback to return to the previous release."
+}
+
+# Every module the dashboard, a run, a fix and the queue tool load, and every
+# name they import from each other, without running any of them: a commit
+# that would fail at its first import never becomes current.
+LINKCHECK=$(cat <<'JS'
+import vm from 'node:vm';
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL, fileURLToPath } from 'node:url';
+const seen = new Map();
+async function load(file) {
+  if (seen.has(file)) return seen.get(file);
+  const m = new vm.SourceTextModule(fs.readFileSync(file, 'utf8').replace(/^#!.*/, ''), { identifier: file });
+  seen.set(file, m);
+  return m;
+}
+async function link(spec, ref) {
+  const from = ref.identifier;
+  if (spec.startsWith('.') || spec.startsWith('/')) {
+    const file = path.resolve(path.dirname(from), spec);
+    if (!fs.existsSync(file)) throw new Error(`${path.relative(process.cwd(), from)} imports ${spec}, which is not there`);
+    if (!/\.m?js$/.test(file)) throw new Error(`${spec}: not a module`);
+    return load(file);
+  }
+  const ns = await import(spec.startsWith('node:') ? spec : import.meta.resolve(spec));
+  const names = Object.keys(ns);
+  return new vm.SyntheticModule(names, function () { for (const n of names) this.setExport(n, ns[n]); }, { identifier: spec });
+}
+for (const entry of process.argv.slice(2)) {
+  const m = await load(path.resolve(entry));
+  await m.link(link);
+}
+console.log(`linked ${seen.size} modules`);
+JS
+)
+
+build() {
+  local sha=$1 dir=$RELEASES/$1 tmp
+  if [ -f "$dir/.miu-release-ok" ]; then say "Release ${sha:0:7} is built already"; return; fi
+  { [ ! -e "$dir" ] && [ ! -L "$dir" ]; } || die "$dir exists without a build marker; save and review it before retrying"
+  rm -rf "$RELEASES"/.build-*
+  tmp=$RELEASES/.build-$sha-$$
+  BUILD_TMP=$tmp
+  install -d -m 0755 "$tmp"
+  say "Building ${sha:0:7} in $dir"
+  git -C "$REPO" archive --format=tar "$sha" | tar -x -C "$tmp"
+  echo "$sha" > "$tmp/REVISION"
+  (cd "$tmp" && npm ci --silent --no-fund --no-audit --omit=dev >/dev/null) || die "npm ci failed for ${sha:0:7}"
+  say "Checking ${sha:0:7}"
+  local f
+  for f in "$tmp"/bin/* "$tmp"/lib/*.mjs; do
+    head -c 64 "$f" | grep -q '^#!.*\bnode\b' || [[ $f == *.mjs ]] || continue
+    node --check "$f" || die "${f#"$tmp"/} does not parse"
+  done
+  for f in "$tmp"/bin/*; do head -c 64 "$f" | grep -q '^#!.*\bbash\b' && { bash -n "$f" || die "${f#"$tmp"/} does not parse"; }; done
+  printf '%s\n' "$LINKCHECK" > "$tmp/.miu-linkcheck.mjs"
+  local entries=() e
+  for e in bin/qa-dashboard bin/qa-run bin/qa-fix bin/miu-queue; do [ -f "$tmp/$e" ] && entries+=("$e"); done
+  # As Miu's account, not root: it loads each package to read its exports.
+  local as=()
+  [ -n "${MIU_RELEASE_TEST:-}" ] || ! id "$MIU_USER" >/dev/null 2>&1 || as=(runuser -u "$MIU_USER" -- env HOME=/nonexistent)
+  (cd "$tmp" && timeout 120 "${as[@]}" node --experimental-vm-modules --no-warnings .miu-linkcheck.mjs "${entries[@]}" >&2) || die "${sha:0:7}: a module or import is missing"
+  rm -f "$tmp/.miu-linkcheck.mjs"
+  for e in "${SHARED[@]}"; do rm -rf "${tmp:?}/$e"; ln -s "$DATA/$e" "$tmp/$e"; done
+  [ -n "${MIU_RELEASE_TEST:-}" ] || chown -R root:root "$tmp"
+  chmod 0755 "$tmp"
+  touch "$tmp/.miu-release-ok"
+  mv -T "$tmp" "$dir"
+  BUILD_TMP=""
+}
+
+# Processes that run from a folder: their working folder or command line is
+# in it. One pass over /proc; the pattern goes to grep in a file, so grep's
+# own command line does not match.
+users_of() {
+  local dir=$1
+  {
+    find /proc/[0-9]*/cwd -maxdepth 0 -printf '%h %l\n' 2>/dev/null | awk -v d="$dir" '$2 == d || index($2, d "/") == 1 { print $1 }'
+    grep -alsF -f <(printf '%s/\n' "$dir") /proc/[0-9]*/cmdline 2>/dev/null | sed 's#/cmdline$##'
+  } | sed 's#^/proc/##' | sort -u
+}
+
+# This process and the ones that started it (an installer run from inside
+# /srv/miu): not runs.
+self_and_parents() {
+  local p=$$
+  while [ "${p:-0}" -gt 1 ]; do echo "$p"; p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null || echo 0); done
+}
+runs_from() { users_of "$1" | grep -vxF -f <(self_and_parents; echo "${2:-0}") || true; }
+
+# A pull request's own code runs as an account of its own, through a launcher
+# root installed: this release's, and it works for Miu's account.
+checks_ready() {
+  local src=$RELEASES/$1/bin/miu-check-exec as=(runuser -u "$MIU_USER" --) why
+  [ -f "$src" ] || return 0
+  [ -z "${MIU_RELEASE_TEST:-}" ] || as=()
+  if ! cmp -s "$src" "$LIB/check-exec"; then why="$LIB/check-exec is missing or not this release's"
+  elif why=$("${as[@]}" sudo -n -u miu-checks "$LIB/check-exec" self-test 2>&1); then return 0; fi
+  die "pull requests' code cannot run as miu-checks yet (${why##*$'\n'}); nothing was switched. As root, once somebody has read it: $RELEASES/$1/bin/miu-checks-setup"
+}
+
+# The data folders out of a /srv/miu that is still a folder, the first time.
+# Every check comes before the service stops; once it has, any failure
+# starts it again on the old folder.
+convert() {
+  [ -e "$APP" ] && [ ! -L "$APP" ] || return 0
+  [ -d "$APP" ] || die "$APP is neither a folder nor a symlink"
+  say "First deploy: moving runs/, .cache/ and .agent-codex/ to $DATA"
+  local busy main old name e
+  install -d -m 0755 "$DATA"
+  for e in "$DATA" "$RELEASES"; do
+    [ "$(stat -c %d "$APP")" = "$(stat -c %d "$e")" ] || die "$e is on another file system than $APP; the move would copy"
+  done
+  for e in "${SHARED[@]}"; do
+    if [ -e "$APP/$e" ] && [ ! -L "$APP/$e" ] && [ -e "$DATA/$e" ]; then die "$DATA/$e is there already and so is $APP/$e; move one by hand"; fi
+    if [ -L "$APP/$e" ] && [ "$(readlink "$APP/$e")" != "$DATA/$e" ]; then die "$APP/$e is a symlink to $(readlink "$APP/$e"); move that folder to $DATA/$e by hand first"; fi
+  done
+  main=$(systemctl show -p MainPID --value "$SERVICE" 2>/dev/null || echo 0)
+  busy=$(runs_from "$APP" "$main")
+  [ -z "$busy" ] || [ -n "${MIU_CONVERT_FORCE:-}" ] || die "processes still run from $APP (pids: $(echo $busy)); the first deploy needs it idle: try again when no run is going"
+  old=$(git -C "$APP" rev-parse HEAD 2>/dev/null || true)
+  name=${old:-legacy-$(date -u +%Y%m%dT%H%M%SZ)}
+  [ ! -e "$RELEASES/$name" ] || name=$name-legacy-$(date -u +%Y%m%dT%H%M%SZ)
+  systemctl stop "$SERVICE" 2>/dev/null || true
+  # A run the queue started just before the stop (the unit leaves it going).
+  busy=$(runs_from "$APP")
+  if [ -n "$busy" ] && [ -z "${MIU_CONVERT_FORCE:-}" ]; then
+    systemctl start "$SERVICE" 2>/dev/null || true
+    die "a run started from $APP (pids: $(echo $busy)); started $SERVICE again; try again when no run is going"
+  fi
+  trap 'echo "miu-release: the move stopped half way; $APP: $(readlink "$APP" 2>/dev/null || echo "a folder or missing"); history: $HISTORY" >&2; [ -e "$APP" ] || [ ! -d "$RELEASES/'"$name"'" ] || ln -sfn "$RELEASES/'"$name"'" "$APP"; systemctl start "$SERVICE" 2>/dev/null || true' ERR
+  record "$name"
+  for e in "${SHARED[@]}"; do
+    if [ -e "$APP/$e" ] && [ ! -L "$APP/$e" ]; then mv -T "$APP/$e" "$DATA/$e"; fi
+    rm -f "$APP/$e"; ln -s "$DATA/$e" "$APP/$e"
+  done
+  touch "$APP/.miu-release-ok"
+  mv -T "$APP" "$RELEASES/$name"
+  flip "$APP" "$RELEASES/$name"
+  trap - ERR
+  CONVERTED=1
+  say "Kept the old folder as release $name, for rollback"
+}
+
+# The dashboard keeps runs and the cache by their real folders, the same in
+# every release: a path through the /srv/miu symlink would differ from the
+# working folder a process sees (the fix agent's edit rule compares them).
+# /srv/miu/runs still names them, for paths saved before.
+unit_dropin() {
+  local d=$UNIT_DIR/${SERVICE}.d
+  install -d -m 0755 "$d"
+  cat > "$d/20-miu-release.conf.tmp" <<EOF
+# Written by bin/miu-release: data by paths that outlive a release.
+[Service]
+Environment=MIU_RUNS=$DATA/runs
+Environment=QA_CACHE_DIR=$DATA/.cache
+EOF
+  if ! cmp -s "$d/20-miu-release.conf.tmp" "$d/20-miu-release.conf"; then mv "$d/20-miu-release.conf.tmp" "$d/20-miu-release.conf"; systemctl daemon-reload; else rm -f "$d/20-miu-release.conf.tmp"; fi
+}
+
+# The release's CI worker in $LIB/versions/<release>, and $LIB/sandbox-ci
+# (and ci-mirror) pointing at it, when this server runs CI (install.sh
+# --sandbox-user). A worker already running keeps its own file. Each release
+# calls its own copy (lib/sandboxci.mjs ownWorker) only when the sudo rule
+# allows $LIB/versions/*/sandbox-ci: $LIB/versions/.per-release says so.
+SUDOERS_CI=${MIU_SUDOERS_CI:-/etc/sudoers.d/miu-sandbox-ci}
+SECRET_NAMES=${MIU_CI_SECRET_NAMES:-/etc/miu/ci-secret-names}
+worker() {
+  local name=${1:-$(current)} src
+  [ -f "$LIB/sandbox-user" ] || { say "No Sandbox CI on this server; no worker to install"; return 0; }
+  src=$RELEASES/$name
+  [ -f "$src/bin/miu-sandbox-ci" ] || die "release $name has no bin/miu-sandbox-ci"
+  install -d -m 0755 "$LIB/versions" "$LIB/versions/$name"
+  # The CI lock the worker holds for its whole life (bin/miu-sandbox-ci): root's,
+  # readable by all, never replaced while it exists, so a lock held now stays held.
+  local f
+  for f in "$LIB/ci.lock" "$LIB/ci.lock.gate"; do
+    [ -f "$f" ] && [ ! -L "$f" ] || { rm -f "$f"; install "${OWN[@]}" -m 0644 /dev/null "$f"; }
+  done
+  install "${OWN[@]}" -m 0755 "$src/bin/miu-sandbox-ci" "$LIB/versions/$name/sandbox-ci"
+  [ ! -f "$src/bin/miu-ci-mirror" ] || install "${OWN[@]}" -m 0755 "$src/bin/miu-ci-mirror" "$LIB/versions/$name/ci-mirror"
+  [ ! -f "$src/bin/miu-pr-stack" ] || install "${OWN[@]}" -m 0755 "$src/bin/miu-pr-stack" "$LIB/versions/$name/pr-stack"
+  [ ! -f "$src/bin/miu-run-read" ] || install "${OWN[@]}" -m 0755 "$src/bin/miu-run-read" "$LIB/versions/$name/run-read"
+  if [ -f "$src/lib/github-known-hosts" ]; then
+    install "${OWN[@]}" -m 0644 "$src/lib/github-known-hosts" "$LIB/.github-known-hosts.new"
+    mv -f "$LIB/.github-known-hosts.new" "$LIB/github-known-hosts"
+  fi
+  flip "$LIB/sandbox-ci" "versions/$name/sandbox-ci"
+  [ ! -f "$LIB/versions/$name/ci-mirror" ] || flip "$LIB/ci-mirror" "versions/$name/ci-mirror"
+  # The PR-stack helper ($LIB/pr-stack, which the sudo rule names). A release
+  # with providers (lib/providers.mjs) uses the one the stack provider
+  # installed and named in $LIB/pr-stack.provider (docs/providers.md), even if
+  # it carries a bin/miu-pr-stack; an older release uses its own copy.
+  local link
+  if [ -f "$src/lib/providers.mjs" ]; then
+    link=$(readlink "$LIB/pr-stack.provider" 2>/dev/null || true)
+    if [[ $link =~ ^providers/[a-z0-9][a-z0-9-]*/pr-stack$ ]]; then flip "$LIB/pr-stack" "$link"
+    else say "No stack provider worker named in $LIB/pr-stack.provider; $LIB/pr-stack left as it is"; fi
+  elif [ -f "$LIB/versions/$name/pr-stack" ]; then flip "$LIB/pr-stack" "versions/$name/pr-stack"; fi
+  # The read-only run reader (install.sh's /etc/sudoers.d/miu-run-read names $LIB/run-read).
+  [ ! -f "$LIB/versions/$name/run-read" ] || flip "$LIB/run-read" "versions/$name/run-read"
+  [ ! -f "$src/bin/miu-ci-net" ] || ci_net "$name" "$src"
+  if grep -qF "$LIB/versions/*/sandbox-ci" "$SUDOERS_CI" 2>/dev/null; then
+    touch "$LIB/versions/.per-release"
+  else
+    rm -f "$LIB/versions/.per-release"
+    say "The sudo rule ($SUDOERS_CI) names only $LIB/sandbox-ci: every release uses the newest worker. Run install.sh again to give each release its own."
+  fi
+  # Root's list of the CI secrets each repository may name (install.sh makes it).
+  { [ -f "$SECRET_NAMES" ] && [ ! -L "$SECRET_NAMES" ] && [ "$(stat -c %u:%g "$SECRET_NAMES" 2>/dev/null)" = 0:0 ]; } || say "No root-owned regular file $SECRET_NAMES: the worker lets no workflow name a CI secret. Run install.sh again to make it, then list each repository's names (docs/install.md)."
+  say "CI worker: $LIB/sandbox-ci -> versions/$name"
+}
+
+# The network CI jobs run on and its firewall (bin/miu-ci-net), from a unit
+# that runs it again whenever Docker starts, so it holds after a reboot. The
+# worker runs no job until the network is up, so a failure here says so and
+# leaves CI refusing rather than running jobs on the host's network.
+CI_NET_UNIT=miu-ci-net.service
+ci_net() {
+  local name=$1 src=$2 unit=$UNIT_DIR/$CI_NET_UNIT
+  install "${OWN[@]}" -m 0755 "$src/bin/miu-ci-net" "$LIB/versions/$name/ci-net"
+  flip "$LIB/ci-net" "versions/$name/ci-net"
+  install -d -m 0755 "$UNIT_DIR"
+  cat > "$unit.tmp" <<UNIT
+[Unit]
+Description=Miu CI job network (miu-ci) and its firewall
+Requires=docker.service
+After=docker.service ufw.service tailscaled.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$LIB/ci-net up
+ExecReload=$LIB/ci-net up
+ExecStop=$LIB/ci-net unstamp
+[Install]
+WantedBy=multi-user.target docker.service
+UNIT
+  if cmp -s "$unit.tmp" "$unit"; then rm -f "$unit.tmp"; else mv -f "$unit.tmp" "$unit"; systemctl daemon-reload; fi
+  systemctl enable -q "$CI_NET_UNIT" 2>/dev/null || true
+  if systemctl reload-or-restart "$CI_NET_UNIT"; then say "CI network: up ($CI_NET_UNIT)"
+  else say "CI network: $CI_NET_UNIT failed (journalctl -u $CI_NET_UNIT); CI refuses jobs until it is up"; fi
+}
+
+answers() {
+  local code
+  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "$URL") || return 1
+  # A protected dashboard challenges an unauthenticated health check.
+  [[ $code == 200 || $code == 401 ]]
+}
+restart() {
+  systemctl restart "$SERVICE"
+  for _ in $(seq 1 30); do answers && systemctl is-active -q "$SERVICE" && return 0; sleep 1; done
+  return 1
+}
+
+prune() {
+  local cur keep=() n=0 r
+  cur=$(current)
+  while read -r r; do
+    [ -n "$r" ] && [ -d "$RELEASES/$r" ] || continue
+    keep+=("$r"); n=$((n + 1)); [ "$n" -lt "$KEEP" ] || break
+  done < <( { echo "$cur"; made_current | tac; } | awk 'NF && !seen[$0]++')
+  for r in "$RELEASES"/*/; do
+    r=$(basename "$r")
+    [[ $r == repo.git ]] && continue
+    printf '%s\n' "${keep[@]}" | grep -qxF "$r" && continue
+    if [ -n "$(users_of "$RELEASES/$r")" ]; then say "Keeping $r: a process still runs from it"; continue; fi
+    say "Removing release $r"
+    rm -rf "${RELEASES:?}/$r"
+  done
+  if [ -d "$LIB/versions" ]; then
+    for r in "$LIB"/versions/*/; do
+      r=$(basename "$r")
+      [ -d "$RELEASES/$r" ] || rm -rf "${LIB:?}/versions/$r"
+    done
+  fi
+}
+
+go_to() {
+  local name=$1 before restart_it=$2
+  before=$(current)
+  worker "$name"
+  flip "$APP" "$RELEASES/$name"
+  if [ "$restart_it" != 1 ]; then
+    record "$name"
+    if [ "$CONVERTED" = 1 ]; then say "Switched $APP to $name; $SERVICE stays stopped until it is started"; else say "Switched $APP to $name; not restarted"; fi
+    return 0
+  fi
+  say "Restarting $SERVICE on $name"
+  # Only a release that came up goes in the history, so rollback and the
+  # releases kept never count one that did not.
+  if restart; then record "$name"; say "$SERVICE answers on $name"; return 0; fi
+  [ -n "$before" ] && [ "$before" != "$name" ] || die "$SERVICE did not come up on $name; see: journalctl -u $SERVICE -n 50"
+  say "$SERVICE did not come up on $name; switching back to $before"
+  worker "$before"
+  flip "$APP" "$RELEASES/$before"
+  restart || die "$SERVICE did not come up on $before either; see: journalctl -u $SERVICE -n 50"
+  die "$name did not start; back on $before"
+}
+
+status() {
+  echo "current: $(current)"
+  echo "made current (oldest first):"; made_current | sed 's/^/  /'
+  [ -L "$LIB/sandbox-ci" ] && echo "worker: $(readlink "$LIB/sandbox-ci")"
+  return 0
+}
+
+cmd=${1:-}; shift || true
+case "$cmd" in
+  deploy)
+    want=${1:-}; [ -n "$want" ] || die "deploy what? miu-release deploy <commit|branch|tag>"; shift
+    restart_it=1
+    for a in "$@"; do case "$a" in --no-restart) restart_it=0 ;; *) die "unknown option $a" ;; esac; done
+    ensure_repo
+    sha=$(resolve "$want")
+    verify_upgrade "$sha"
+    build "$sha"
+    verify_tree "$RELEASES/$sha" "$sha" archive
+    # Building can take a while. Check what will be replaced before handing on.
+    verify_upgrade "$sha"
+    # The rest of the deploy (the worker, the CI network, the units) is this
+    # script's: a release that changes it installs its own copy as
+    # $LIB/miu-release, and that copy does the rest, so a deploy never runs
+    # an older script's steps for a newer release.
+    new=$RELEASES/$sha/bin/miu-release
+    if [ -z "$HANDED_ON" ] && [ -f "$new" ] && ! cmp -s "$new" "$LIB/miu-release"; then
+      install "${OWN[@]}" -m 0755 "$new" "$LIB/.miu-release.new"
+      mv -f "$LIB/.miu-release.new" "$LIB/miu-release"
+      say "This release changes miu-release: $LIB/miu-release is its copy now, and goes on with the deploy"
+      opts=(); [ "$restart_it" = 1 ] || opts=(--no-restart)
+      MIU_RELEASE_HANDOFF=1 exec "$LIB/miu-release" deploy "$sha" "${opts[@]}"
+    fi
+    # The capture browser needs it to trust the QA sites (lib/qacert.mjs).
+    [ ! -f "$RELEASES/$sha/lib/qacert.mjs" ] || [ -x "$CERTUTIL" ] || die "$CERTUTIL is missing, and without it this release cannot take screenshots of the QA sites; nothing was switched. Install it first: apt-get install libnss3-tools"
+    checks_ready "$sha"
+    convert
+    install -d -m 0755 "$DATA"
+    for e in "${SHARED[@]}"; do [ -d "$DATA/$e" ] || ! id "$MIU_USER" >/dev/null 2>&1 || install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$DATA/$e"; done
+    unit_dropin
+    before=$(current)
+    go_to "$sha" "$restart_it"
+    prune
+    echo "deployed $sha (before: ${before:-none}); roll back with: $0 rollback"
+    ;;
+  rollback)
+    cur=$(current); [ -n "$cur" ] || die "$APP is not a release symlink"
+    prev=
+    while read -r r; do
+      if [ "$r" != "$cur" ] && [ -f "$RELEASES/$r/.miu-release-ok" ]; then prev=$r; break; fi
+    done < <(made_current | tac)
+    [ -n "$prev" ] || die "no earlier release to go back to"
+    if sha=$(release_commit "$prev"); then
+      verify_release "$prev" "$sha"
+    elif [[ $prev =~ ^legacy-[0-9]{8}T[0-9]{6}Z$ ]]; then
+      [ ! -L "$RELEASES/$prev" ] || die "rollback release $prev is a symlink"
+      say "Rollback to $prev: no Git revision to verify"
+    else
+      die "cannot identify rollback release $prev"
+    fi
+    go_to "$prev" 1
+    echo "rolled back from $cur to $prev"
+    ;;
+  worker) worker "$(current)" ;;
+  status) status ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+esac

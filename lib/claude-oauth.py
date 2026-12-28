@@ -8,7 +8,7 @@
 #   out {"token": "..."}      the long-lived (one year) subscription token
 #   out {"error": "..."}      on any failure
 # The token is printed once, to lib/connections.mjs, and never logged.
-import json, os, pty, re, select, subprocess, sys, time
+import fcntl, json, os, pty, re, select, struct, subprocess, sys, termios, time
 
 ANSI = re.compile(rb'\x1b\[[0-9;?]*[a-zA-Z]')
 # A whole OSC 8 link: the output can arrive cut in the middle of one.
@@ -23,6 +23,8 @@ def main():
     # The CLI would open a browser tab of its own; the dashboard opens the page.
     env = dict(os.environ, BROWSER='/usr/bin/true', COLUMNS='400', LINES='50')
     master, slave = pty.openpty()
+    # A wide screen: at the default 80 columns the CLI wraps the token it prints.
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 400, 0, 0))
     proc = subprocess.Popen([claude, 'setup-token'], stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True)
     os.close(slave)
     buf, url, sent = b'', None, False
@@ -41,10 +43,16 @@ def main():
                     url = m.group(1).decode()
                     say({'url': url})
             if sent:
-                t = TOKEN.search(ANSI.sub(b'', buf).replace(b'\r', b'').replace(b'\n', b''))
+                # The screen is wide enough for the token on one line, so nothing is joined:
+                # the CLI draws the spaces of the next line ("Store this token securely") as
+                # cursor moves, and joining lines glued that text onto the token.
+                t = TOKEN.search(ANSI.sub(b' ', buf))
                 if t:
                     say({'token': t.group(1).decode()})
                     proc.terminate(); return 0
+                # A refused code leaves the CLI waiting for Enter: say so now, not after the timeout.
+                if re.search(rb"OAuth error|wasn.t accepted", ANSI.sub(b'', buf)):
+                    break
         if sys.stdin in ready:
             line = sys.stdin.readline()
             if not line: break
@@ -53,7 +61,11 @@ def main():
                 say({'error': 'That does not look like the code from the Claude page.'})
                 continue
             buf = b''
-            os.write(master, code.encode() + b'\r')
+            # Enter goes separately: sent with a long code, the CLI takes it all
+            # as one paste and never submits it.
+            os.write(master, code.encode())
+            time.sleep(1)
+            os.write(master, b'\r')
             sent = True
         if proc.poll() is not None and not select.select([master], [], [], 0.2)[0]:
             break

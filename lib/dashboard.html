@@ -335,6 +335,11 @@ input.credit.wide { width: 260px; max-width: 100%; }
 .dlgbar { display: flex; justify-content: flex-end; gap: 8px; }
 .btn.primary.danger { background: var(--bad); border-color: var(--bad); color: #1a0d0e; }
 .dlgbar #dlgNo[hidden] { display: none; }
+.mcp-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+#mcpSettings { box-sizing: border-box; width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); color: var(--ink); }
+#mcpSettings::backdrop { background: rgba(0,0,0,.55); }
+.mcp-server { padding: 14px 0; border-top: 1px solid var(--line2); }
+.mcp-server p { margin: 4px 0 0; overflow-wrap: anywhere; }
 .filters { margin: 14px 0 6px; position: sticky; top: 0; z-index: 5; background: var(--main); padding: 8px 0 6px; }
 .fbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .fsearch { flex: 1 1 280px; display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; background: var(--raise); border: 1px solid var(--line2); border-radius: 9px; color: var(--muted); }
@@ -386,6 +391,27 @@ input.credit.wide { width: 260px; max-width: 100%; }
 .v.ok, .v.tested { color: var(--ok); } .v.partial, .v.inconclusive, .v.no_result, .v.waiting, .v.stale, .v.stopped, .v.stalled { color: var(--warn); } .v.not_ok { color: var(--bad); } .v.bugs { color: var(--warn); } .v.already_fixed { color: var(--muted); } .v.running, .v.queued { color: var(--run); } .v.untested, .v.skipped { color: var(--muted); font-weight: 500; }
 .banner { background: var(--bad-bg); color: var(--bad); padding: 10px 14px; border-radius: 10px; margin-top: 14px; font-size: 13px; }
 .banner.held { background: var(--warn-bg); color: var(--warn); }
+/* The queue's switches (auto/manual, pause) and what is picked to start. */
+.qbar { display: flex; align-items: center; gap: 10px 12px; flex-wrap: wrap; margin-top: 14px; padding: 8px 12px; border: 1px solid var(--line2); border-radius: 10px; font-size: 13px; }
+.qbar.paused { background: var(--warn-bg); border-color: transparent; }
+.qbar .qtext { color: var(--ink2); min-width: 0; flex: 1 1 260px; }
+.qbar.paused .qtext { color: var(--warn); font-weight: 500; }
+.qbar .qci { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.prrow .t input.pick { margin: 0 8px 0 0; vertical-align: -2px; accent-color: var(--run); cursor: pointer; }
+.selbar { position: sticky; bottom: 12px; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 0; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 6px 24px rgba(0,0,0,.18); font-size: 13px; }
+.selbar .sp { flex: 1; }
+.selbar .muted { color: var(--muted); }
+.cichip { font-size: 12px; }
+.cichip.passed { color: var(--ok); } .cichip.failed { color: var(--bad); } .cichip.running, .cichip.queued, .cichip.detecting { color: var(--run); } .cichip.not_run { color: var(--warn); }
+.cihead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; font-size: 13px; color: var(--ink2); }
+.cihead .sp { flex: 1; }
+.cirow { display: grid; grid-template-columns: 88px minmax(0, 1fr) auto auto; gap: 4px 14px; align-items: center; padding: 9px 2px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.cirow .cil small { display: block; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.cirow .cid { color: var(--muted); font-size: 12.5px; white-space: nowrap; }
+.cirow a { color: var(--run); white-space: nowrap; }
+.cist { font-weight: 600; font-size: 12.5px; display: inline-flex; gap: 6px; align-items: center; }
+.cist.passed { color: var(--ok); } .cist.failed { color: var(--bad); } .cist.running, .cist.queued { color: var(--run); } .cist.not_run { color: var(--warn); } .cist.skipped { color: var(--muted); font-weight: 500; }
+@media (max-width: 600px) { .cirow { grid-template-columns: 76px minmax(0, 1fr); } .cirow .cid, .cirow .cilog { grid-column: 2; } }
 .verdict p a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
 .waitlist { margin: 10px 0 0; padding-left: 18px; color: var(--ink2); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .banner a { color: inherit; text-decoration: underline; }
@@ -637,6 +663,16 @@ h3.h small { color: var(--muted); font-weight: 400; font-size: 13px; }
 <div class="menu fmenu" id="fmenu" hidden></div>
 <div class="tip" id="tip" role="tooltip" hidden></div>
 <div class="dlg" id="dlg" hidden><div class="dlgbox" role="dialog" aria-modal="true" aria-labelledby="dlgT"><h2 id="dlgT"></h2><p id="dlgB"></p><div class="dlgbar"><button class="btn" id="dlgNo"></button><button class="btn primary" id="dlgYes"></button></div></div></div>
+<dialog id="mcpSettings" class="dlgbox" aria-labelledby="mcpTitle">
+  <h2 id="mcpTitle">MCP settings</h2>
+  <section class="mcp-server"><b>RexEnv</b><p>Managed by Miu for QA sites.</p></section>
+  <section class="mcp-server">
+    <b>Gmail</b><p>Uses the plugin authorized in Miu’s Codex account.</p>
+    <p><button class="btn" data-mcp-gmail-test>Test Gmail connection</button></p>
+    <p id="mcpGmailStatus" role="status"></p>
+  </section>
+  <form method="dialog" class="dlgbar"><button class="btn" autofocus>Done</button></form>
+</dialog>
 <div class="ov" id="ov" role="dialog" aria-modal="true"><div class="obar"><span id="ovCap"></span><div><a class="btn" id="ovOpen" target="_blank" rel="noopener">Open original</a><button class="btn" data-ov="close">Close</button></div></div><div class="stage" id="ovStage"></div><button class="ovnav prev" data-ov="prev" aria-label="Previous"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg></button><button class="ovnav next" data-ov="next" aria-label="Next"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg></button><div class="ovcount" id="ovCount"></div></div>
 
 <script>
@@ -644,8 +680,22 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const md = (s) => window.marked ? marked.parse(s ?? '') : '<pre>' + esc(s) + '</pre>';
 const VERDICT = { ok: 'Found OK', partial: 'Found partially OK', not_ok: 'Found NOT OK', inconclusive: 'No result', no_result: 'No result', already_fixed: 'Already fixed on dev', bugs: 'Reported bugs' };
-const VERDICT_P = { ok: 'Every claim that was tested holds.', partial: 'The core works, but a claim failed or an issue turned up.', not_ok: 'A blocker turned up.', inconclusive: 'The run wrote no claims (an old run, from before every verdict needed evidence). Test it again.', no_result: 'The run wrote no claims, so there is no verdict. It runs again.', already_fixed: 'The bug is gone on dev already, and a change there fixed it. The author was asked to close this PR if nothing in it is still needed.' };
-const STATE = { running: 'Test running', done: 'Finished', waiting: 'Waiting', stalled: 'No activity for 20 minutes', stopped: 'Stopped', conflict: 'Not tested: merge conflict or already in dev' };
+const VERDICT_P = { ok: 'No release blocker. Majors, failed and unproven claims, if any, are listed with it.', partial: 'The core works, but a claim failed or an issue turned up.', not_ok: 'A blocker turned up.', inconclusive: 'The run wrote no claims (an old run, from before every verdict needed evidence). Test it again.', no_result: 'No usable evidence (no claims, or none proven either way), so there is no verdict. It runs again.', already_fixed: 'The bug is gone on dev already, and a change there fixed it. The author was asked to close this PR if nothing in it is still needed.' };
+const STATE = { running: 'Test running', done: 'Finished', waiting: 'Waiting', stalled: 'No activity for 20 minutes', stopped: 'Stopped', conflict: 'Not tested: merge conflict' };
+// A run's state in words. A conflict run is one of two things; say which.
+const stateOf = (r) => (r.state === 'conflict' && (r.conflictKind || r.conflict?.kind) === 'already_in_base' ? 'Not tested: already in ' + (r.conflict?.base || 'dev') : STATE[r.state] || r.state);
+// Why a run that ended without a verdict has none, from what the run recorded.
+function noVerdictText(st) {
+  const c = st.conflict;
+  if (st.state === 'conflict' && c?.kind === 'already_in_base') return 'Not tested. Everything in this pull request' + (c.sha ? ' (at ' + c.sha.slice(0, 7) + ')' : '') + ' is already in ' + (c.base || 'dev') + ', so merging it changes nothing. Use Test anyway in the pull request list to test it regardless.';
+  if (st.state === 'conflict') {
+    const f = c?.files || [];
+    return 'Not tested. Merging this pull request' + (c?.sha ? ' (at ' + c.sha.slice(0, 7) + ')' : '') + ' into ' + (c?.base || 'dev') + ' conflicts' + (f.length ? ' in ' + f.length + ' file' + (f.length > 1 ? 's' : '') + ': ' + f.slice(0, 10).join(', ') + (f.length > 10 ? ' and ' + (f.length - 10) + ' more' : '') : '') + '. Miu asked the author to resolve it, and tests again after the next push. Use Test anyway in the pull request list to test the branch as it is.';
+  }
+  if (st.state === 'stopped') return st.crashed ? 'The run stopped before it wrote a verdict (it ended on its own; the run log has the last step). Press Test to run it again.' : 'The run was stopped from the dashboard before it wrote a verdict.';
+  if (st.state === 'stalled') return 'The run has had no activity for 20 minutes and wrote no verdict. Press Test to run it again.';
+  return 'The run ended without a verdict. Press Test to run it again.';
+}
 // MIU (set by the server above this script): { owner, repos: [{ full, name, label, role }] }.
 const REPO = Object.fromEntries(MIU.repos.map((r) => [r.name, r.label]));
 const I = {
@@ -666,7 +716,7 @@ const I = {
   refresh: '<svg class="ico" viewBox="0 0 24 24" style="width:15px;height:15px"><path d="M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5"/></svg>',
 };
 const shortModel = (m) => (m || '').split(' ')[0].replace(/^claude-/, '').replace(/-(\d)-(\d)$/, ' $1.$2').replace(/-(\d)$/, ' $1').replace(/^./, (c) => c.toUpperCase());
-// A model's name from the model list (GPT-6.1 Sol, Opus 5.5), or a short form of its id.
+// A model's name from the model list (GPT-6.1 Sol, Opus 5.6), or a short form of its id.
 const models = (m) => (m || '').split(' → ').map((x) => ui.models.find((o) => o.id === x)?.label ?? shortModel(x)).join(' then ');
 const fmtN = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(n ?? 0);
 const fmtMin = (ms) => { const m = Math.round((ms || 0) / 60000); return m < 1 ? 'under a minute' : m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
@@ -691,7 +741,7 @@ const route = () => location.hash.slice(1);
 }
 const repoOf = (full) => (full || '').split('/')[1];
 
-const ui = { f: null, pw: Math.min(75, Math.max(25, Number(store.get('qa-pw', 50)) || 50)), runs: [], prs: null, models: [], data: null, key: '', sideKey: '', tab: 'summary', q: '', find: '', repo: store.get('qa-repo', ''), filter: store.get('qa-filter', 'all'), recentsOpen: store.get('qa-recents', true), panel: store.get('qa-panel', true), view: store.get('qa-view', 'full'), mobPanel: false, full: false, efforts: [], conns: null, connForm: null, connTest: {}, ov: null, open: new Set() };
+const ui = { f: null, pw: Math.min(75, Math.max(25, Number(store.get('qa-pw', 50)) || 50)), runs: [], prs: null, models: [], data: null, key: '', sideKey: '', tab: 'summary', q: '', find: '', repo: store.get('qa-repo', ''), filter: store.get('qa-filter', 'all'), recentsOpen: store.get('qa-recents', true), panel: store.get('qa-panel', true), view: store.get('qa-view', 'full'), mobPanel: false, full: false, efforts: [], conns: null, connForm: null, connTest: {}, ov: null, open: new Set(), sel: new Set() };
 if (!store.get('qa-side', true)) $('#app').classList.add('noside');
 
 /* ---------- sidebar ---------- */
@@ -758,7 +808,7 @@ document.addEventListener('scroll', (e) => { if (e.target.id === 'side') syncSid
 function showPop(el) {
   const r = ui.runs.find((x) => x.name === el.dataset.pop);
   if (!r) return;
-  const pill = r.state === 'running' ? '<span class="pill running"><span class="spin" style="width:10px;height:10px"></span>Test running</span>' : '<span class="pill ' + esc(r.verdict || r.state) + '">' + esc(r.verdict ? VERDICT[r.verdict] : STATE[r.state]) + '</span>';
+  const pill = r.state === 'running' ? '<span class="pill running"><span class="spin" style="width:10px;height:10px"></span>Test running</span>' : '<span class="pill ' + esc(r.verdict || r.state) + '">' + esc(r.verdict ? VERDICT[r.verdict] : stateOf(r)) + '</span>';
   $('#pop').innerHTML = '<div class="h"><b>' + esc(r.title) + '</b><span>' + ago(r.mtime) + '</span></div>' + pill +
     '<div class="row">' + I.chat + esc(REPO[repoOf(r.repo)] || '') + ' #' + esc(r.number) + (r.model ? ', ' + esc(models(r.model)) : '') + '</div>' +
     (r.author ? '<div class="row">' + avatar(r.author, null, 'av-sm') + esc(r.author) + '</div>' : '') +
@@ -778,6 +828,30 @@ const menuBtn = '<button class="iconbtn mobmenu" data-act="menu" aria-label="Sho
 const MIU_MARK = '<svg class="m" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><mask id="miu-show" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"><rect width="64" height="64" fill="#fff"/><g fill="#000"><rect x="20.9" y="29.6" width="5.2" height="8.6" rx="2.6"/><rect x="37.9" y="29.6" width="5.2" height="8.6" rx="2.6"/><path d="M26.6 44.4 L30.2 48 L37 41.2" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></g></mask></defs><path d="M12.5 26 C11 20 12 13 14.2 8.6 Q15.2 6.6 17.2 7.9 L26 14.6 Q32 12.8 38 14.6 L46.8 7.9 Q48.8 6.6 49.8 8.6 C52 13 53 20 51.5 26 C55 31 55.5 36 54.5 41 C52.5 51.5 43 56 32 56 C21 56 11.5 51.5 9.5 41 C8.5 36 9 31 12.5 26 Z" fill="#ffffff" mask="url(#miu-show)"/></svg>';
 const showSideBtn = () => $('#app').classList.contains('noside') ? '<button class="iconbtn showside" data-act="side" title="Show the sidebar" aria-label="Show the sidebar">' + MIU_MARK + '<span class="x">' + I.side + '</span></button>' : '';
 
+// Auto or manual, and pause: the whole queue's switches (lib/queuectl.mjs), kept by the server across restarts.
+function queueBar(v) {
+  const c = v.control;
+  if (!c) return '';
+  const counts = c.counts;
+  const text = c.paused ? 'Paused' + (c.pausedBy ? ' by ' + c.pausedBy : '') + (c.pausedAt ? ', ' + ago(Date.parse(c.pausedAt)) : '') + '. Nothing new starts, tests or CI; what is running goes on. Resume picks up the line where it is.'
+    : c.mode === 'manual' ? 'Manual: Tick pull requests to start them.'
+    : 'Auto: new pull requests and new commits are tested on their own, one at a time.';
+  const summary = counts ? `${counts.eligible} eligible · ${counts.held} held · ${counts.excluded} excluded · ${counts.waiting} waiting. ` : '';
+  return '<div class="qbar' + (c.paused ? ' paused' : '') + '" aria-label="Queue controls"><span class="seg" role="group" aria-label="Testing mode">' +
+    [['auto', 'Auto'], ['manual', 'Manual']].map(([m, l]) => '<button data-qmode="' + m + '" class="' + (c.mode === m ? 'on' : '') + '" aria-pressed="' + (c.mode === m) + '"' + (ui.admin === false ? ' disabled' : '') + ' title="' + (ui.admin === false ? 'Only an admin can switch between auto and manual' : m === 'auto' ? 'Test new pull requests and commits on their own' : 'Line them up; test only what a person starts') + '">' + l + '</button>').join('') + '</span>' +
+    '<button class="btn" data-qpause="' + (c.paused ? '0' : '1') + '" title="' + (c.paused ? 'Let the queue start tests and CI again' : 'Start nothing new until resumed; what is running goes on') + '">' + (c.paused ? 'Resume' : 'Pause') + '</button>' +
+    '<span class="qtext" role="status">' + esc(summary + text) + '</span><span class="qci" title="CI jobs in Miu\'s Sandbox CI containers, up to ' + c.ci.parallel + ' at once">CI ' + c.ci.running + ' running' + (c.ci.queued ? ', ' + c.ci.queued + ' queued' : '') + '</span></div>';
+}
+// The pull requests ticked in the list, to start together.
+function selBar(v) {
+  const keys = [...ui.sel].filter((k) => v.prs.some((p) => p.repo + '#' + p.number === k));
+  if (!keys.length) return '';
+  return '<div class="selbar" role="region" aria-label="Selected pull requests"><b>' + keys.length + ' selected</b><span class="muted">' + (v.control?.paused ? 'The queue is paused: they go first and start when you resume.' : 'They go first in the line.') + '</span><span class="sp"></span>' +
+    '<button class="btn" data-startsel data-full="1" title="Test every claim again, not only what changed">Full test</button><button class="btn primary" data-startsel>Start now</button><button class="linkbtn" data-selclear>Clear</button></div>';
+}
+const CI_WORD = { passed: 'CI passed', failed: 'CI failed', running: 'CI running', queued: 'CI queued', not_run: 'CI not run', none: 'No PR CI', no_jobs: 'No CI job to run', detecting: 'Reading CI' };
+const ciChip = (c) => (c && CI_WORD[c.state] ? '<span class="cichip ' + esc(c.state) + '" title="' + esc(c.reason || (c.total != null ? c.passed + ' of ' + c.total + ' passed' + (c.failed ? ', ' + c.failed + ' failed' : '') + (c.running ? ', ' + c.running + ' running' : '') + (c.queued ? ', ' + c.queued + ' queued' : '') + (c.skipped ? ', ' + c.skipped + ' not run here' : '') : '')) + '">' + CI_WORD[c.state] + (c.total ? ' ' + (c.passed + c.failed) + '/' + c.total : '') + '</span>' : '');
+
 function renderPrs(force) {
   if (qdrag.key || qdrag.hold) return;
   const v = ui.prs;
@@ -787,7 +861,7 @@ function renderPrs(force) {
   const groups = { all: () => true, todo: (p) => ['untested', 'stale', 'retest', 'waiting'].includes(p.state), active: (p) => ['running', 'queued', 'person_testing'].includes(p.state) || p.fix?.state === 'running', tested: (p) => ['tested', 'tested_by_person'].includes(p.state), conflict: (p) => p.state === 'conflict' };
   const shown = inRepo.filter(groups[ui.filter] || groups.all);
   const n = Object.fromEntries(Object.entries(groups).map(([k, f]) => [k, inRepo.filter(f).length]));
-  const key = JSON.stringify([v.prs.map((p) => [p.repo, p.number, p.state, p.sha, p.run?.verdict, p.run?.last]), v.queue, v.queueHeld, v.disk?.usedPct >= 90, v.error, ui.filter, ui.repo, ui.find, ui.f, $('#app').className, Math.floor(Date.now() / 60000)]);
+  const key = JSON.stringify([v.prs.map((p) => [p.repo, p.number, p.state, p.sha, p.run?.verdict, p.run?.last, p.waits, p.notReady, p.ci]), v.queue, v.queueHeld, v.control, [...ui.sel], v.disk?.usedPct >= 90, v.error, ui.filter, ui.repo, ui.find, ui.f, $('#app').className, Math.floor(Date.now() / 60000)]);
   if (!force && key === ui.key && $('#prlist')) return;
   ui.key = key;
   const scroll = $('.scroll')?.scrollTop;
@@ -801,6 +875,7 @@ function renderPrs(force) {
     (v.error ? '<div class="banner">' + esc(v.error) + '</div>' : '') +
     (v.disk && v.disk.usedPct >= 90 ? '<div class="banner">The disk is ' + v.disk.usedPct + '% full (' + v.disk.freeGB + ' GB free). A run needs several GB; free some space before the next test.</div>' : '') +
     (v.queueHeld && v.queue.length ? '<div class="banner held">' + v.queue.length + ' queued, on hold. ' + esc(v.queueHeld) + ' <a href="#settings">Open Settings</a></div>' : '') +
+    queueBar(v) +
     '<div class="filters">' +
     '<div class="fbar"><label class="fsearch"><svg class="ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></svg><input id="pq" type="search" placeholder="Search, or author: label: is: result: repo:" value="' + esc(ui.f.q) + '" aria-label="Search pull requests" autocomplete="off" spellcheck="false"></label>' +
     FILTERS.map((k) => fbtn(k)).join('') + '</div>' +
@@ -808,6 +883,7 @@ function renderPrs(force) {
     '<span class="sp"></span><span class="upd">Updated ' + (v.fetchedAt ? ago(v.fetchedAt) : 'never') + '</span></div>' +
     chipsHtml() + '</div>' +
     '<div id="prlist">' + (shown.length ? shown.map(prRow).join('') : '<div class="blank">' + (v.prs.length ? (filtersOn() ? 'No pull requests match these filters. <button class="linkbtn" data-fclear>Clear filters</button>' : 'No pull requests here.') : 'No open pull requests.') + '</div>') + '</div>' +
+    selBar(v) +
     '</div></div>';
   if (scroll) $('.scroll').scrollTop = scroll;
   if (typing) { const q = $('#pq'); q.focus(); q.setSelectionRange(typing[0], typing[1]); }
@@ -923,7 +999,7 @@ function rulesPanel(cfg) {
     '<span class="rh" title="Open pull requests this rule matches now">' + (dirty ? '' : (hits[i] ?? 0) + ' open') + '</span>' +
     '<span class="ra"><button class="iconbtn" data-rule-move="' + i + ':-1" aria-label="Move up"' + (i ? '' : ' disabled') + '>↑</button><button class="iconbtn" data-rule-move="' + i + ':1" aria-label="Move down"' + (i < ui.rulesDraft.length - 1 ? '' : ' disabled') + '>↓</button><button class="iconbtn" data-rule-del="' + i + '" aria-label="Remove rule">×</button></span></div>').join('');
   const off = !cfg.autoTest;
-  return '<h2 class="shead">Which pull requests to test</h2><p class="ssub">For automatic testing. Rules run top to bottom and the first one that matches decides, except a Skip rule on Author or Repo, which always wins. Drafts and the ' + esc(labelOf(cfg, 'skip')) + ' label always skip. <code>/miu retest</code> and the ' + esc([...new Set([...(cfg.labels?.request || []), labelOf(cfg, 'retest')])].join(', ')) + ' labels ask for a test unless an Author or Repo rule skips the pull request. The Test button always tests.</p>' +
+  return '<h2 class="shead">Which pull requests to test</h2><p class="ssub">For automatic testing. Rules run top to bottom and the first one that matches decides, except a Skip rule on Author or Repo, which always wins. Drafts and the ' + esc(labelOf(cfg, 'skip')) + ' label always skip. The Test button always tests.' + (cfg.rulesForAll ? '' : ' <code>/miu retest</code> and the ' + esc([...new Set([...(cfg.labels?.request || []), labelOf(cfg, 'retest')])].join(', ')) + ' labels on a pull request ask for a test unless an Author or Repo rule skips it.') + '</p>' +
     (off ? '<p class="rulesoff">Automatic testing is off, so these rules are not used yet. Turn it on above.</p>' : '') +
     '<div class="instr rules' + (off ? ' dim' : '') + '">' + (rows || '<p class="h">No rules yet: every pull request is tested.</p>') +
     '<div class="rule last"><button class="btn" data-rule-add>Add rule</button><span class="sp"></span><span class="rw">Everything else</span>' + customSelect({ attrs: 'data-rk="default"', value: ui.ruleDefault, options: RULE_ACTIONS, label: 'Everything else' }) + '</div>' +
@@ -1176,6 +1252,23 @@ document.addEventListener('click', async (e) => {
   loadConns(true);
 });
 
+document.addEventListener('click', async (e) => {
+  if (e.target.closest?.('[data-mcp-open]')) $('#mcpSettings').showModal();
+  const button = e.target.closest?.('[data-mcp-gmail-test]');
+  if (!button || button.disabled) return;
+  const status = $('#mcpGmailStatus');
+  status.textContent = 'Checking Gmail…';
+  button.disabled = true;
+  try {
+    const result = await post('/api/mcp/gmail/test', {});
+    status.textContent = result.ok ? 'Connected. Miu verified the Inbox label.' : result.error || 'Gmail check failed.';
+  } catch {
+    status.textContent = 'Gmail check failed.';
+  } finally {
+    button.disabled = false;
+  }
+});
+
 /* ---------- settings page ---------- */
 // AI connections first, then what Miu tests and where it reports.
 // Settings is split into sections, one shown at a time, each with its own
@@ -1233,11 +1326,14 @@ function renderSettings(force) {
         fixes: () => fixesPanel(cfg),
         rules: () =>
     '<p class="ssub">Whether Miu picks up pull requests on its own.</p><div class="settings one"><div class="sgroup">' +
-    srow({ cfg: 'autoTest', on: cfg.autoTest, title: 'Test new pull requests automatically', help: cfg.autoTest ? 'New pull requests and new commits, ' + ((cfg.parallel || 1) === 1 ? 'one at a time.' : 'up to ' + cfg.parallel + ' at once.') + (backlog ? ' The ' + backlog + ' open before only when you press Test.' : '') : 'Nothing runs on its own; press Test on a pull request.' }) +
+    srow({ cfg: 'autoTest', on: cfg.autoTest, title: 'Test new pull requests automatically', help: cfg.autoTest ? 'New pull requests and new commits, ' + ((cfg.parallel || 1) === 1 ? 'one at a time.' : 'up to ' + cfg.parallel + ' at once.') + (backlog ? ' The ' + backlog + ' open before only when you press Test.' : '') : 'Manual mode: Miu lines up new pull requests and commits, and tests only those a person starts (Test, or tick them and Start now). The Auto/Manual switch is also on the Pull requests page.' }) +
     srow({ cfg: 'testConflicts', on: cfg.testConflicts, title: 'Test pull requests with merge conflicts', help: cfg.testConflicts ? 'Miu tests the branch as it is. The result may change once the conflicts are resolved.' : 'Miu asks the author to resolve the conflicts and tests the next commit.' }) +
+    srow({ cfg: 'preflight', on: cfg.preflight, title: 'Check that a test can finish before it starts', help: cfg.preflight ? 'A pull request whose test stack is not ready waits in the line and the others go on. At the usage limit of an AI plan, what runs on that plan waits.' : 'Tests start without these checks.' }) +
+    srow({ cfg: 'rulesForAll', on: cfg.rulesForAll, title: 'Use the rules below for every request', help: cfg.rulesForAll ? 'Labels, /miu comments and what is already in the line follow the rules too. What they leave out waits until a person starts it or the rules change. A pull request brings one of them along only when it lists it under "Test together".' : 'Labels and /miu comments ask for a test whatever the rules say.' }) +
     '</div></div>' + rulesPanel(cfg),
       }[tab]();
-      return '<h2 class="shead">AI &amp; agents</h2>' +
+      return '<div class="mcp-heading"><h2 class="shead">AI &amp; agents</h2>' +
+    '<button class="btn" data-mcp-open aria-haspopup="dialog">MCP settings</button></div>' +
     '<p class="ssub">How Miu reaches each model: an account sign-in billed to its plan, an API key billed per token, or off.</p>' +
     connsPanel() + storageNote() +
     '<nav class="stabs" aria-label="AI &amp; agents">' + AI_TABS.map(([id, label]) => '<a class="stab' + (id === tab ? ' on' : '') + '" href="#settings/ai/' + id + '"' + (id === tab ? ' aria-current="page"' : '') + '>' + esc(label) + (id === 'rules' || id === 'fixes' ? (() => { const on = id === 'rules' ? cfg.autoTest : cfg.fix?.on; return '<span class="tpill' + (on ? ' on' : '') + '">' + (on ? 'On' : 'Off') + '</span>'; })() : '') + '</a>').join('') + '</nav>' + pane;
@@ -1245,7 +1341,7 @@ function renderSettings(force) {
     github: () => '<h2 class="shead">GitHub and notices</h2><p class="ssub">What Miu writes on the pull request, and who hears when a test ends.</p><div class="settings two">' +
     '<div class="sgroup"><h3>On GitHub</h3>' +
     srow({ cfg: 'post', on: cfg.post, title: 'Post the report and update labels', help: cfg.post ? 'A comment on the pull request, and ' + labelOf(cfg, 'ongoing') + ' moves to ' + labelOf(cfg, 'miuOk') + ' or ' + labelOf(cfg, 'miuBugs') + '.' : 'Results stay here; nothing is posted and no labels change.' }) +
-    srow({ cfg: 'commands', on: cfg.commands, title: 'Answer <code>/miu retest</code>', html: true, help: 'Team members can ask for a test in a pull request comment.' }) +
+    srow({ cfg: 'commands', on: cfg.commands, title: 'Answer <code>/miu retest</code> and <code>/miu waive</code>', html: true, help: 'Team members can ask for a test, or waive an approved exception, in a pull request comment.' }) +
     shotsRow() +
     collabRow() +
     '</div>' +
@@ -1495,15 +1591,24 @@ document.addEventListener('dragend', () => { qdrag.hold = false; clearDrop(); do
 
 // The ⋯ on a queued row: the dashboard's own menu, with the moves that make sense here.
 const DOTS = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
-function queueMenu(id, pos, n) {
-  const opts = [pos > 1 && { id: 'top', label: 'Run next' }, pos > 1 && { id: 'up', label: 'Move up' }, pos < n && { id: 'down', label: 'Move down' }, { id: 'remove', label: 'Remove from queue' }].filter(Boolean);
+function queueMenu(id, pos, n, waits) {
+  const opts = [waits !== 'paused' && { id: 'start', label: 'Start now' }, pos > 1 && { id: 'top', label: 'Run next' }, pos > 1 && { id: 'up', label: 'Move up' }, pos < n && { id: 'down', label: 'Move down' }, waits === 'held' ? { id: 'release', label: 'Release' } : { id: 'hold', label: 'Hold' }, { id: 'remove', label: 'Remove from queue' }].filter(Boolean);
   return '<span class="csel qmenu" data-qact="' + esc(id) + '" data-value="" data-options="' + esc(JSON.stringify(opts)) + '"><button type="button" class="csel-btn" aria-haspopup="listbox" aria-expanded="false" aria-label="Queue actions">' + DOTS + '</button></span>';
 }
+document.addEventListener('change', (e) => {
+  const k = e.target.matches?.('input[data-pick]') && e.target.dataset.pick;
+  if (!k) return;
+  if (e.target.checked) ui.sel.add(k); else ui.sel.delete(k);
+  ui.key = ''; renderPrs(true);
+});
 document.addEventListener('change', async (e) => {
   const key = e.target.matches?.('[data-qact]') && e.target.dataset.qact;
   if (!key) return;
   const [repo, pr] = key.split('#'), to = e.target.dataset.value;
-  const r = to === 'remove' ? await post('/api/unqueue', { repo, pr: Number(pr) }) : await post('/api/queue/move', { repo, pr: Number(pr), to });
+  const r = to === 'remove' ? await post('/api/unqueue', { repo, pr: Number(pr) })
+    : to === 'start' ? await post('/api/queue/start', { prs: [{ repo, pr: Number(pr) }] })
+    : to === 'hold' || to === 'release' ? await post('/api/queue/hold', { repo, pr: Number(pr), held: to === 'hold' })
+    : await post('/api/queue/move', { repo, pr: Number(pr), to });
   if (r.error) await tell('Not changed', r.error);
   if (r.queue) { ui.prs.queue = r.queue; ui.key = ''; renderPrs(true); }
   refreshPrs();
@@ -1600,16 +1705,18 @@ function prRow(p) {
   else if (p.state === 'running') lab = '<span class="v running" style="display:inline-flex;gap:6px;align-items:center"><span class="spin"></span>Test running</span>' + (run?.phase ? '<small>' + esc(run.phase) + (run.startedAt ? ', ' + Math.max(1, Math.round((Date.now() - Date.parse(run.startedAt)) / 60000)) + ' min' : '') + (p.pair && p.pair.length ? ', with ' + esc(p.pair.join(' and ')) : '') + '</small>' : '');
   else if (p.state === 'queued') {
     const pos = ui.prs.queue.indexOf(p.repo + '#' + p.number) + 1, n = ui.prs.queue.length, full = (ui.prs.queueFull || []).includes(p.repo + '#' + p.number);
-    lab = '<span class="v queued">Queued' + (full ? ', full test' : '') + '</span>' + (pos ? '<small>' + (pos === 1 ? 'next' : pos + ' of ' + n) + '</small>' : '');
-    // One quiet menu for the line: run it next, move it, or take it out.
-    action = queueMenu(id, pos, n);
+    // Why it is not starting, if it is not: the queue is paused, it is held, or manual mode waits for a person.
+    const wait = { paused: ['Queued, paused', 'starts when the queue resumes'], held: ['Held', 'kept in the line; release it to run'], manual: ['Waiting for you', 'manual mode: start it to test'], rule: ['Left out', 'by the rules in Settings; start it to test'], stuck: ['Needs a person', 'start it to try again'], notready: ['Not ready', 'tried again soon'], account: ['On hold', 'its AI account cannot be used now'] }[p.waits];
+    lab = '<span class="v ' + (wait ? 'waiting' : 'queued') + '">' + (wait ? wait[0] : 'Queued') + (full ? ', full test' : '') + '</span><small>' + (wait ? wait[1] + (pos ? ', ' + pos + ' of ' + n : '') : pos ? (pos === 1 ? 'next' : pos + ' of ' + n) : '') + (p.notReady ? '. ' + esc(p.notReady.why) : '') + '</small>';
+    // One quiet menu for the line: start it, hold it, move it, or take it out.
+    action = (['manual', 'held', 'stuck', 'rule'].includes(p.waits) ? '<button class="btn primary" data-startone="' + id + '" title="Start this test now">Start</button>' : '') + queueMenu(id, pos, n, p.waits);
   }
-  else if (p.state === 'stale') { lab = '<span class="v stale">New commits</span><small>last test: ' + esc(run.verdict ? VERDICT[run.verdict] : STATE[run.state]) + '</small>'; action = (run.verdict && !['inconclusive', 'no_result'].includes(run.verdict) ? '<button class="btn" data-test="' + id + '" data-full="1" title="Test every claim again, not only what changed">Full test</button><button class="btn primary" data-test="' + id + '" title="Test what changed since the last round, plus regressions">Test changes</button>' : '<button class="btn primary" data-test="' + id + '">Test</button>'); }
+  else if (p.state === 'stale') { lab = '<span class="v stale">New commits</span><small>last test: ' + esc(run.verdict ? VERDICT[run.verdict] : stateOf(run)) + '</small>'; action = (run.verdict && !['inconclusive', 'no_result'].includes(run.verdict) ? '<button class="btn" data-test="' + id + '" data-full="1" title="Test every claim again, not only what changed">Full test</button><button class="btn primary" data-test="' + id + '" title="Test what changed since the last round, plus regressions">Test changes</button>' : '<button class="btn primary" data-test="' + id + '">Test</button>'); }
   else if (p.state === 'tested_by_person') { const r = p.qa.lastPerson; lab = '<span class="v ' + esc(r.verdict) + '">' + esc(r.kind === 'label' ? (r.verdict === 'ok' ? 'Ready for merge' : 'Reported bugs') : (VERDICT[r.verdict] || 'Tested')) + '</span><small>by ' + esc(r.by) + ', ' + ago(Date.parse(r.at)) + (r.url ? ' · <a href="' + esc(r.url) + '" target="_blank" rel="noopener" data-ext>report</a>' : r.kind === 'label' ? ' · label' : '') + '</small>'; action = '<button class="btn" data-test="' + id + '" title="Miu tests it as well">Test with Miu</button>'; }
   else if (p.state === 'retest') { lab = '<span class="v stale">Needs re-test</span><small>' + esc(p.why || '') + '</small>'; action = (run?.verdict && !['inconclusive', 'no_result'].includes(run.verdict) ? '<button class="btn" data-test="' + id + '" data-full="1" title="Test every claim again">Full test</button><button class="btn primary" data-test="' + id + '" title="Test what changed since the last round, plus regressions">Test changes</button>' : '<button class="btn primary" data-test="' + id + '">Test</button>'); }
   else if (p.state === 'person_testing') { lab = '<span class="v running">Being tested</span><small>' + esc(p.why || 'by a person') + '</small>'; action = '<button class="btn" data-test="' + id + '" data-force="1" title="Miu tests it as well">Test anyway</button>'; }
   else if (p.state === 'conflict' && p.run?.conflictKind === 'already_in_base') { lab = '<span class="v already_fixed">Already in dev</span><small>merging it changes nothing</small>'; action = '<button class="btn" data-test="' + id + '" data-force="1">Test anyway</button>'; }
-  else if (p.state === 'conflict') { lab = '<span class="v stale">Merge conflict</span><small>the author was asked to rebase</small>'; action = '<button class="btn" data-test="' + id + '" data-force="1" title="Test this commit even though it does not merge cleanly">Test anyway</button>'; }
+  else if (p.state === 'conflict') { const cf = p.run?.conflictFiles || []; lab = '<span class="v stale">Merge conflict</span><small>' + (cf.length ? 'in ' + esc(cf[0]) + (cf.length > 1 ? ' and ' + (cf.length - 1) + ' more' : '') + '; ' : '') + 'the author was asked to rebase</small>'; action = '<button class="btn" data-test="' + id + '" data-force="1" title="Test this commit even though it does not merge cleanly">Test anyway</button>'; }
   else if (p.state === 'in_pair') { lab = '<span class="v running">In ' + esc(p.why) + '\'s test</span><small>tested together, one run</small>'; action = ''; }
   else if (p.state === 'waiting') { lab = '<span class="v waiting">Waiting</span><small>' + esc(p.why || 'something the test needs is missing') + '</small>'; action = '<button class="btn" data-test="' + id + '" title="Try again now">Try again</button>'; }
   else if (p.state === 'skipped') { lab = '<span class="v skipped">' + esc(p.skip) + '</span><small>not tested on its own</small>'; action = '<button class="btn" data-test="' + id + '">Test anyway</button>'; }
@@ -1621,9 +1728,9 @@ function prRow(p) {
   const open = run ? run.name : 'pr/' + p.repo.split('/')[1] + '/' + p.number;
   // In Running and queued, a queued row can be dragged to its place in the line.
   const drag = p.state === 'queued' && ui.filter === 'active' && (ui.prs.queue || []).length > 1;
-  return '<div class="prrow link' + (drag ? ' qdrag' : '') + '" data-open="' + esc(open) + '"' + (drag ? ' draggable="true" data-qkey="' + esc(p.repo + '#' + p.number) + '"' : '') + ' title="' + (drag ? 'Drag to change its place in the line' : run ? 'Open the latest run' : 'Open the pull request') + '">' + (drag ? '<span class="grip" aria-hidden="true">⠿</span>' : '') + '<span class="dot ' + esc(dot) + '"></span><span class="t">' + esc(p.title) + '</span>' +
+  return '<div class="prrow link' + (drag ? ' qdrag' : '') + '" data-open="' + esc(open) + '"' + (drag ? ' draggable="true" data-qkey="' + esc(p.repo + '#' + p.number) + '"' : '') + ' title="' + (drag ? 'Drag to change its place in the line' : run ? 'Open the latest run' : 'Open the pull request') + '">' + (drag ? '<span class="grip" aria-hidden="true">⠿</span>' : '') + '<span class="dot ' + esc(dot) + '"></span><span class="t">' + (p.state === 'running' || p.state === 'in_pair' ? '' : '<input type="checkbox" class="pick" data-pick="' + id + '"' + (ui.sel.has(p.repo + '#' + p.number) ? ' checked' : '') + ' aria-label="Choose ' + esc(p.title) + ' to start">') + esc(p.title) + '</span>' +
     '<div class="r"><div class="lab">' + lab + '</div>' + action + '</div>' +
-    '<div class="m"><span class="repo">' + esc(REPO[repoOf(p.repo)]) + ' #' + p.number + '</span><span class="who">' + avatar(p.author, null, 'av-sm') + esc(p.author || '') + '</span><span>updated ' + ago(Date.parse(p.updatedAt)) + '</span><span class="mono">' + esc((p.sha || '').slice(0, 7)) + '</span>' + (p.runs > 1 ? '<span>' + p.runs + ' runs</span>' : '') + (p.fix?.state === 'pushed' && p.fix.pushed === p.sha ? '<span class="fixtag">Miu\'s fix</span>' : '') + (p.pair && p.pair.length ? '<span title="Tested together in one run">with ' + esc(p.pair.join(' + ')) + '</span>' : '') + '<a href="#pr/' + esc(repoOf(p.repo)) + '/' + p.number + '" data-ext>History</a><a href="' + esc(p.url) + '" target="_blank" rel="noopener" data-ext>View on GitHub</a></div></div>';
+    '<div class="m"><span class="repo">' + esc(REPO[repoOf(p.repo)]) + ' #' + p.number + '</span><span class="who">' + avatar(p.author, null, 'av-sm') + esc(p.author || '') + '</span><span>updated ' + ago(Date.parse(p.updatedAt)) + '</span><span class="mono">' + esc((p.sha || '').slice(0, 7)) + '</span>' + ciChip(p.ci) + (p.runs > 1 ? '<span>' + p.runs + ' runs</span>' : '') + (p.fix?.state === 'pushed' && p.fix.pushed === p.sha ? '<span class="fixtag">Miu\'s fix</span>' : '') + (p.pair && p.pair.length ? '<span title="Tested together in one run">with ' + esc(p.pair.join(' + ')) + '</span>' : '') + '<a href="#pr/' + esc(repoOf(p.repo)) + '/' + p.number + '" data-ext>History</a><a href="' + esc(p.url) + '" target="_blank" rel="noopener" data-ext>View on GitHub</a></div></div>';
 }
 
 /* ---------- run view ---------- */
@@ -1784,19 +1891,25 @@ function summaryTab(d) {
     // Waiting: the run did not start testing; say exactly what it waits for.
     if (st.state === 'waiting') return '<div class="verdict"><div class="big v waiting">Waiting</div><p>Miu did not start testing, because something the test needs is missing. Without it the claims could only end unproven. Nothing was posted and the labels went back. It runs again on its own within an hour, or press Test once it is fixed.</p><ul class="waitlist">' + (st.waiting?.reasons || []).map((r) => '<li>' + esc(r) + '</li>').join('') + '</ul>' + (() => { const pr = d.pr || {}; const prev = (ui.runs || []).find((r) => r.name !== d.name && r.number === pr.number && (pr.url || '').includes('/' + (r.repo || '').split('/')[1] + '/') && r.verdict); return prev ? '<p>The last result for this pull request: <a href="#' + esc(prev.name) + '">' + esc(VERDICT[prev.verdict] || prev.verdict) + '</a>.</p>' : ''; })() + '</div>';
     if (st.state === 'running') return '<div class="verdict"><div class="big v running">Test running</div><p>The result appears here when the test ends. So far ' + d.activity.filter((a) => a.kind === 'tool').length + ' commands, ' + d.evidence.length + ' pieces of evidence and ' + d.shots.length + ' screenshots.</p></div>';
-    return '<div class="verdict"><div class="big v ' + esc(st.verdict || st.state) + '">' + esc(st.verdict ? VERDICT[st.verdict] : STATE[st.state]) + '</div><p>' + esc(VERDICT_P[st.verdict] || 'The agent wrote no results.') + '</p></div>';
+    return '<div class="verdict"><div class="big v ' + esc(st.verdict || st.state) + '">' + esc(st.verdict ? VERDICT[st.verdict] : stateOf(st)) + '</div><p>' + esc(VERDICT_P[st.verdict] || noVerdictText(st)) + '</p></div>';
   }
-  const pass = s.claims.filter((c) => c.state === 'pass').length, fail = s.claims.filter((c) => c.state === 'fail').length, open = s.claims.filter((c) => c.state === 'open').length;
-  const cited = new Set([...s.claims.flatMap((c) => [...c.evidence, ...(c.before || [])]), ...s.issues.flatMap((i) => i.evidence)]);
+  const pass = s.claims.filter((c) => c.state === 'pass').length, fail = s.claims.filter((c) => c.state === 'fail' && !c.alreadyOnDev).length, open = s.claims.filter((c) => c.state === 'open').length;
+  const existing = s.issues.filter((i) => i.alreadyOnDev);
+  const issueCount = s.issues.length - existing.length;
+  const cited = new Set([...s.claims.flatMap((c) => [...c.evidence, ...(c.before || [])]), ...s.issues.flatMap((i) => [...i.evidence, ...(i.alreadyOnDev?.evidence ?? [])])]);
   const loose = d.shots.filter((x) => !x.id || !cited.has(x.id));
-  return '<div class="verdict"><div class="big v ' + esc(st.verdict) + '">' + esc(VERDICT[st.verdict]) + '</div><p>' + esc(s.context || VERDICT_P[st.verdict]) + '</p>' +
-    '<div class="figs"><div class="g"><b>' + pass + '</b>claims hold</div>' + (fail ? '<div class="r"><b>' + fail + '</b>claims fail</div>' : '') + (open ? '<div class="a"><b>' + open + '</b>not verified</div>' : '') + '<div><b>' + s.issues.length + '</b>' + (s.issues.length === 1 ? 'issue' : 'issues') + '</div><div><b>' + s.notCovered.length + '</b>not covered</div></div></div>' +
+  return '<div class="verdict"><div class="big v ' + esc(st.verdict) + '">' + esc(VERDICT[st.verdict]) + '</div><p>' + esc(s.context || VERDICT_P[st.verdict]) + '</p>' + (st.beside ? '<p><small>New rules, not published: ' + esc(st.beside) + '</small></p>' : '') +
+    '<div class="figs"><div class="g"><b>' + pass + '</b>claims hold</div>' + (fail ? '<div class="r"><b>' + fail + '</b>claims fail</div>' : '') + (open ? '<div class="a"><b>' + open + '</b>not verified</div>' : '') + '<div><b>' + issueCount + '</b>' + (issueCount === 1 ? 'issue' : 'issues') + '</div><div><b>' + s.notCovered.length + '</b>not covered</div></div></div>' +
     (d.retest ? '<div class="retest"><b>Re-test of round ' + esc(d.retest.round) + '</b> at <span class="mono">' + esc(String(d.retest.sha).slice(0, 7)) + '</span>. ' + (d.retest.changed_files.length ? d.retest.changed_files.length + ' file' + (d.retest.changed_files.length === 1 ? '' : 's') + ' changed since: ' + d.retest.changed_files.map((f) => '<span class="mono">' + esc(f.split('/').pop()) + '</span> <small>' + esc(d.retest.changed_by_file?.[f] ?? '') + ' lines</small>').join(', ') : 'The PR\'s own lines did not change; only regressions were swept.') + '</div>' : '') +
-    '<h3 class="h">Issues<small>' + (s.issues.length ? 'worst first, each with its proof' : 'none found') + '</small></h3>' +
-    s.issues.map((i, k) => '<div class="issue"><div class="t"><span class="sev ' + esc(i.severity) + '">' + esc(i.severity) + '</span><span>' + esc(i.title) + '</span></div>' + reviewBar(d, 'issue:' + k, i.title) + (i.impact ? '<p>' + esc(i.impact) + '</p>' : '') + (i.claim ? '<p class="q">The PR says: “' + esc(i.claim) + '”</p>' : '') + (i.steps.length ? '<ol>' + i.steps.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ol>' : '') + (i.fix ? '<p class="q">Suggested fix: ' + esc(i.fix) + '</p>' : '') + proof(i.evidence, by) + '</div>').join('') +
+    '<h3 class="h">Issues<small>' + (issueCount ? 'worst first, each with its proof' : 'none found') + '</small></h3>' +
+    s.issues.map((i, k) => i.alreadyOnDev ? '' : '<div class="issue"><div class="t"><span class="sev ' + esc(i.severity) + '">' + esc(i.severity) + '</span><span>' + esc(i.title) + '</span></div>' + reviewBar(d, 'issue:' + k, i.title) + (i.impact ? '<p>' + esc(i.impact) + '</p>' : '') + (i.claim ? '<p class="q">The PR says: “' + esc(i.claim) + '”</p>' : '') + (i.steps.length ? '<ol>' + i.steps.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ol>' : '') + (i.fix ? '<p class="q">Suggested fix: ' + esc(i.fix) + '</p>' : '') + proof(i.evidence, by) + '</div>').join('') +
+    (existing.length ? '<h3 class="h">Already on dev</h3>' + existing.map((i) => {
+      const b = i.alreadyOnDev;
+      return '<div class="issue"><div class="t"><span>' + esc(i.title) + '</span></div><p>' + esc(b.note) + '</p><p>Dev at <code>' + esc(b.sha.slice(0, 12)) + '</code></p>' + proof(b.evidence, by) + '<p>PR</p>' + proof(i.evidence, by) + '</div>';
+    }).join('') : '') +
     '<h3 class="h">What was checked<small>' + s.claims.length + ' claims, open one for its proof</small></h3>' +
     s.claims.map((c, k) => { const key = 'c' + k, shots = [...c.evidence, ...(c.before || [])].filter((id) => by.get(id)?.kind === 'shot').length;
-      return '<details class="item" data-key="' + key + '"' + (ui.open.has(key) || c.state !== 'pass' ? ' open' : '') + '><summary><span class="mark ' + c.state + '">' + ({ pass: '✓', fail: '✗', open: '?', untestable: '–' }[c.state]) + '</span><span>' + esc(c.claim) + (c.carried ? ' <span class="carried" title="Not affected by the new commits; result from the earlier round">from round ' + esc(c.carried.round) + '</span>' : '') + '</span><span class="ev">' + (shots ? I.img + '<span>' + shots + '</span><span>·</span>' : '') + ((c.before || []).length ? '<span>' + c.before.length + ' before</span><span>·</span>' : '') + (c.evidence.length ? '<span>' + c.evidence.length + ' after</span>' : '<span style="color:var(--warn)">no proof</span>') + '</span></summary><div class="body">' + (c.state !== 'pass' ? reviewBar(d, 'claim:' + c.id, c.claim) : '') + claimBody(c, by) + '</div></details>'; }).join('') +
+      return '<details class="item" data-key="' + key + '"' + (ui.open.has(key) || c.state !== 'pass' ? ' open' : '') + '><summary><span class="mark ' + c.state + '">' + ({ pass: '✓', fail: '✗', open: '?', untestable: '–' }[c.state]) + '</span><span>' + esc(c.claim) + (c.alreadyOnDev ? ' <span class="carried">also fails on dev</span>' : '') + (c.carried ? ' <span class="carried" title="Not affected by the new commits; result from the earlier round">from round ' + esc(c.carried.round) + '</span>' : '') + '</span><span class="ev">' + (shots ? I.img + '<span>' + shots + '</span><span>·</span>' : '') + ((c.before || []).length ? '<span>' + c.before.length + ' before</span><span>·</span>' : '') + (c.evidence.length ? '<span>' + c.evidence.length + ' after</span>' : '<span style="color:var(--warn)">no proof</span>') + '</span></summary><div class="body">' + (c.state !== 'pass' ? reviewBar(d, 'claim:' + c.id, c.claim) : '') + claimBody(c, by) + '</div></details>'; }).join('') +
     (s.notCovered.length ? '<h3 class="h">Not covered<small>tested nowhere in this run</small></h3>' + s.notCovered.map((n) => '<div class="issue"><div class="t"><span>' + esc(n.what) + '</span></div>' + (n.why ? '<p class="q">' + esc(n.why) + '</p>' : '') + '</div>').join('') : '') +
     (loose.length ? '<details class="fold" style="margin-top:22px"><summary>' + loose.length + ' screenshot' + (loose.length === 1 ? '' : 's') + ' not tied to any claim</summary><div class="thumbs">' + loose.map((x) => thumb(x)).join('') + '</div></details>' : '');
 }
@@ -1826,7 +1939,7 @@ function runPicker(d) {
   if (all.length < 2) return '';
   const n = all.length;
   const when = (t) => new Date(t).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const label = (r, i) => 'Run ' + (n - i) + ' of ' + n + ', ' + (r.state === 'running' ? 'running' : r.verdict ? VERDICT[r.verdict] : STATE[r.state] || r.state) + ', ' + when(r.mtime);
+  const label = (r, i) => 'Run ' + (n - i) + ' of ' + n + ', ' + (r.state === 'running' ? 'running' : r.verdict ? VERDICT[r.verdict] : stateOf(r)) + ', ' + when(r.mtime);
   // The dashboard's own dropdown (customSelect), like every other choice here.
   return '<span class="runpick">' + customSelect({ attrs: 'data-runpick', value: d.name, options: all.map((r, i) => ({ id: r.name, label: label(r, i), short: 'Run ' + (n - i) + ' of ' + n })), label: 'Runs of this pull request' }) + '</span>';
 }
@@ -1856,9 +1969,92 @@ function runTab(d) {
     '<dt>Model</dt><dd>' + esc(models(d.status.model) || 'unknown') + '</dd>' +
     '<dt>Depth</dt><dd>' + esc(t.depth || 'not set') + ', ' + esc(t.files) + ' files' + (t.changed_lines != null ? ', ' + esc(t.changed_lines) + ' lines' : '') + ', round ' + esc(t.round) + '</dd>' +
     '<dt>Tested with</dt><dd>' + esc((t.pair && t.pair.length ? t.pair.join(' + ') + ', in one paired run' : '') || t.companion || 'no related PR') + '</dd><dt>Builds</dt><dd>' + (d.builds.map((b) => (b.ok ? '✓ ' : '✗ ') + esc(b.label) + (b.version ? ' ' + esc(b.version) : '')).join(', ') || 'none') + '</dd><dt>Folder</dt><dd class="mono">runs/' + esc(d.name) + '</dd></dl>' +
-    (d.fast ? '<details class="fold" style="margin-top:16px"><summary>Repo test suites</summary><div class="md">' + md(d.fast) + '</div></details>' : '') +
     (d.notes ? '<details class="fold"><summary>Agent notes</summary><div class="md">' + md(d.notes) + '</div></details>' : '') +
     '<details class="fold"><summary>Run log</summary><pre>' + esc(d.log) + '</pre></details>';
+}
+
+// The CI of the commit this run tested: each workflow job Miu ran in its
+// Sandbox CI containers (lib/ci.mjs), and the repo's own test suites the QA
+// run ran (context/fast-checks.md). Nothing here runs on GitHub.
+const CI_STATUS = { passed: 'Passed', failed: 'Failed', running: 'Running', queued: 'Queued', not_run: 'Not run', skipped: 'Not run here' };
+const ord = (n) => n + (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+function ciJob(c, j) {
+  const t = j.status === 'running' ? fmtMin(Date.now() - j.startedAt) + ' so far' : j.finishedAt && j.startedAt ? fmtMin(j.finishedAt - j.startedAt) : '';
+  const note = j.status === 'queued' ? (c.paused ? 'the queue is paused' : j.place ? ord(j.place) + ' in the CI line' : 'in the CI line') + (j.waitReason ? '; ' + j.waitReason : '') : j.reason || '';
+  return '<div class="cirow"><span class="cist ' + esc(j.status) + '">' + (j.status === 'running' ? '<span class="spin" style="width:10px;height:10px"></span>' : '') + esc(CI_STATUS[j.status] || j.status) + '</span>' +
+    '<span class="cil"><b>' + esc(j.label) + '</b><small>' + esc(j.workflow + (j.job ? ', job ' + j.job : '')) + (note ? ' · ' + esc(note) : '') + '</small></span>' +
+    '<span class="cid">' + esc(t) + '</span><span class="cilog">' + (j.hasLog ? '<a href="/api/ci/log?key=' + encodeURIComponent(c.key) + '&n=' + j.n + '" target="_blank" rel="noopener" data-ext>Log</a>' : '') + '</span></div>' + ciTests(j) + ciFailure(j);
+}
+// Why a failed job failed, from its log, when no test report names a failing test (lib/sandboxci.mjs failureIn).
+// A withheld job (j.withheld) gets the note on its own, after whichever counts it has (ciTests),
+// with each of its jobs' outcome and exit code (j.outcomes: fixed words from lib/ci.mjs).
+function ciFailure(j) {
+  const f = j.failure;
+  const outcomes = j.outcomes?.length > 1 || (j.outcomes?.length && j.status !== 'passed') ? '<ul style="margin:4px 0 0 16px;padding:0">' + j.outcomes.map((l) => '<li><small class="mono">' + esc(l) + '</small></li>').join('') + '</ul>' : '';
+  if (j.withheld) return j.status === 'passed' || j.status === 'failed' ? '<div class="h" style="margin:0 0 8px 12px">' + esc(CI_WITHHELD) + outcomes + '</div>' : '';
+  if (j.status !== 'failed') return '';
+  if (!f || j.tests?.failed?.length) return '';
+  return '<div class="h" style="margin:0 0 8px 12px">' + (f.step == null ? 'Possible cause (from the end of the log)' : 'Step <span class="mono">' + esc(f.step) + '</span> failed') + (f.exit != null ? ' (exit ' + esc(String(f.exit)) + ')' : '') + (f.withheld ? '. ' + CI_WITHHELD : '') +
+    (f.lines?.length && !f.withheld ? '<ul style="margin:4px 0 0 16px;padding:0">' + f.lines.map((l) => '<li><small class="mono">' + esc(l) + '</small></li>').join('') + '</ul>' : '') + '</div>';
+}
+// A job a credential may have reached: its report's messages and places are not shown (bin/miu-sandbox-ci).
+const CI_WITHHELD = 'Details withheld: this job may have received a credential that still works (CI secrets from Sandbox, or a GitHub token Miu made for this or another run and has not confirmed revoked, or confirmed less than five minutes ago), which Miu cannot take out of what the job wrote. Only its status, exit codes and test counts are kept.';
+// The failing tests the worker read from the job's own test report (the log keeps only its tail).
+function ciTests(j) {
+  const t = j.tests;
+  // Each count there is, zero too (a missing one is not 0).
+  const has = (v) => Number.isInteger(v) && v >= 0;
+  // Never taken from the list of failures, which stops at 50 and names a file that failed to load too.
+  const count = t && has(t.failedCount) ? t.failedCount : null;
+  // Rows for test files that failed to load name no failed test.
+  const named = t ? (t.failed ?? []).filter((f) => f.load !== true).length : 0;
+  const head = t ? [has(t.total) ? t.total + ' tests' : '', has(t.passed) ? t.passed + ' passed' : '', count != null ? count + ' failed' : '', has(t.loadErrors) && t.loadErrors ? t.loadErrors + (t.loadErrors === 1 ? ' test file' : ' test files') + ' failed to load' : ''].filter(Boolean).join(', ') : '';
+  if (t && (t.withheld || j.withheld)) {
+    // Counts only: names and messages are not kept.
+    return head ? '<div class="h" style="margin:0 0 8px 12px">' + esc(head) + '</div>' : '';
+  }
+  if (!t || (!t.failed?.length && !head)) return '';
+  return '<div class="h" style="margin:0 0 8px 12px">' + esc(head) + (t.failed?.length ? '<ul style="margin:4px 0 0 16px;padding:0">' + t.failed.map((f) => '<li><span class="mono">' + esc(f.name) + '</span>' + (f.at || f.file ? ' <small>' + esc(f.at || f.file) + '</small>' : '') + (f.message ? '<br><small style="white-space:pre-wrap">' + esc(f.message) + '</small>' : '') + '</li>').join('') + (count != null && count > named ? '<li>and ' + (count - named) + ' more</li>' : '') + '</ul>' : '') + '</div>';
+}
+// A paired pull request's CI (Free, Pro, Hub), each at its own head.
+function ciLinked(c, x) {
+  const s = x.summary;
+  const line = { not_started: 'CI has not started for this commit yet.', detecting: 'Reading the workflows…', none: 'No PR CI in this repo. ' + (x.reason || ''), not_run: 'CI did not run: ' + (x.reason || 'unknown reason') }[x.state]
+    || (s && s.state === 'no_jobs' ? 'No CI job runs here for this pull request.' : s ? s.passed + ' of ' + s.total + ' passed' + (s.failed ? ', ' + s.failed + ' failed' : '') + (s.running ? ', ' + s.running + ' running' : '') + (s.queued ? ', ' + s.queued + ' queued' : '') + (s.not_run ? ', ' + s.not_run + ' not run' : '') + '.' : '');
+  return '<div class="cihead" style="margin-top:16px"><span><b>' + esc(x.label) + ' at ' + esc((x.sha || '').slice(0, 7)) + '</b>, ' + esc(line) + '</span></div>' +
+    (x.jobs && x.jobs.length ? '<div class="cijobs">' + x.jobs.map((j) => ciJob({ ...x, paused: c.paused }, j)).join('') + '</div>' : '');
+}
+function ciTab(d) {
+  const c = d.ci;
+  const fast = d.fast ? '<details class="fold" style="margin-top:16px"' + (c ? '' : ' open') + '><summary>Repo test suites (run inside the QA run)</summary><div class="md">' + md(d.fast) + '</div></details>' : '';
+  if (!c) return '<div class="blank">This run names no pull request to read CI from.</div>' + fast;
+  const key = esc(c.repo) + '#' + c.pr;
+  const again = c.state !== 'detecting' && !(c.jobs || []).some((j) => j.status === 'running') ? '<button class="btn" data-ci-run="' + key + '" title="Read the base branch\'s workflows again and run them on the pull request\'s head in Miu\'s Sandbox CI">' + (c.state === 'not_started' ? 'Run CI' : 'Run CI again') + '</button>' : '';
+  const s = c.summary;
+  const line = { not_started: 'CI has not started for this commit. Use Run CI or comment /miu ci on the pull request.', detecting: 'Reading the workflows…', none: 'No PR CI in this repo. ' + (c.reason || ''), not_run: 'CI did not run: ' + (c.reason || 'unknown reason') }[c.state]
+    || (s.state === 'no_jobs' ? 'No CI job runs here for this pull request: each one says why below.'
+      : s.passed + ' of ' + s.total + ' passed' + (s.failed ? ', ' + s.failed + ' failed' : '') + (s.running ? ', ' + s.running + ' running' : '') + (s.queued ? ', ' + s.queued + ' queued' + (c.paused ? ' (the queue is paused)' : '') : '') + (s.not_run ? ', ' + s.not_run + ' not run' : '') + '.');
+  const at = (c.sha || '').slice(0, 7);
+  const from = c.workflowsFrom ? ' Workflows from ' + c.workflowsFrom + (c.listed ? ', as the profile lists them' : '') + '.' : '';
+  return '<div class="cihead"><span><b>CI at ' + esc(at) + '</b>, ' + esc(line + from) + '</span><span class="sp"></span>' + again +
+    (c.checksUrl ? '<a class="btn" href="' + esc(c.checksUrl) + '" target="_blank" rel="noopener" data-ext title="GitHub\'s own checks, read only">GitHub checks</a>' : '') + '</div>' +
+    (c.jobs && c.jobs.length ? '<div class="cijobs">' + c.jobs.map((j) => ciJob(c, j)).join('') + '</div>' : '') +
+    (c.linked || []).map((x) => ciLinked(c, x)).join('') +
+    '<p class="h" style="margin-top:10px">Jobs run in Miu\'s Sandbox CI containers on this server, up to ' + esc(c.parallel) + ' at once across all pull requests, never on GitHub Actions. A pull request from this repository runs the workflows on its own branch; one from a fork or from Dependabot is not run here. A job may name only the CI secrets its job on the base branch uses, and Miu never runs a job that deploys, publishes, comments or notifies.</p>' + fast;
+}
+
+// The pull request's test stack (the stack provider, lib/providers.mjs): a Sandbox site that
+// follows its branch, for people to try it. Sign-in is the Sandbox panel's
+// WordPress admin button on the stack's page.
+function stackCard(d) {
+  const s = d.stack;
+  if (!s) return '';
+  const u = s.urls || {};
+  const link = (href, label) => '<a class="btn" href="' + esc(href) + '" target="_blank" rel="noopener" data-ext>' + esc(label) + '</a>';
+  const at = s.appliedHead ? ' at ' + esc(s.appliedHead.slice(0, 7)) : '';
+  const links = s.ready ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">' + link(u.site, 'Site') + (u.admin ? link(u.admin, 'Hub admin') : '') + (u.renderer ? link(u.renderer, 'Renderer') : '') + link(u.panel, 'Sign in (panel)') + '</div>' +
+    '<p class="h" style="margin-top:8px">Sign in: open the panel page and press <b>WordPress admin</b>. ' + (s.kind === 'full' ? 'This stack has its own Hub at ' + esc(u.hub) + '.' : 'The site uses the shared Hub ' + esc(u.hub) + '.') + ' Pro is unlicensed.</p>' : '';
+  return '<div class="cihead" style="margin-bottom:14px;flex-wrap:wrap"><span><b>Test stack ' + esc(s.name) + '</b>' + at + ', ' + esc(s.text || s.state) + (s.attemptJob && !s.ready ? ' (Sandbox job ' + esc(s.attemptJob) + ')' : '') + '</span>' + links + '</div>';
 }
 
 async function renderRun(force, cached) {
@@ -1868,11 +2064,11 @@ async function renderRun(force, cached) {
   // minute (a review or a post can still change it); a live one every tick.
   // Each fetch is the whole run (well over 100 KB), so this is most of the page's traffic.
   // A run with a fix going is live too: its control bar follows the fix.
-  const ended = ui.data && ui.dataName === name && ui.data.status?.state !== 'running' && (ui.data.fixes || [])[0]?.state !== 'running';
+  const ended = ui.data && ui.dataName === name && ui.data.status?.state !== 'running' && (ui.data.fixes || [])[0]?.state !== 'running' && !['detecting', 'running', 'queued'].includes(ui.data.ci?.summary?.state ?? ui.data.ci?.state);
   const fresh = ui.dataAt && Date.now() - ui.dataAt < 60000;
   const d = (cached || (ended && fresh && !force)) && ui.data && ui.dataName === name ? ui.data : await fetch('/api/runs/' + encodeURIComponent(name)).then((r) => r.ok ? r.json() : null);
   if (!d) { $('#main').innerHTML = '<div class="topbar">' + menuBtn + '<h1>Run not found</h1></div><div class="blank"><a href="#" style="color:var(--run)">Back to pull requests</a></div>'; return; }
-  const key = JSON.stringify([name, ui.tab, ui.q, ui.view, ui.panel, ui.mobPanel, d.log, $('#app').className, d.status, d.activity.length, d.activity.at(-1)?.status, d.evidence.length, d.shots.length, !!d.report, d.usage?.calls, d.reviews, d.fixes, d.steer]);
+  const key = JSON.stringify([name, ui.tab, ui.q, ui.view, ui.panel, ui.mobPanel, d.log, $('#app').className, d.status, d.activity.length, d.activity.at(-1)?.status, d.evidence.length, d.shots.length, !!d.report, d.usage?.calls, d.reviews, d.fixes, d.steer, d.ci, d.control, d.stack]);
   if (!force && key === ui.key) return;
   ui.key = key; ui.data = d; if (ui.dataName !== name || d !== ui.dataPrev) ui.dataAt = Date.now(); ui.dataName = name; ui.dataPrev = d;
   if (ui.ov != null) return;
@@ -1884,12 +2080,12 @@ async function renderRun(force, cached) {
   const sd = $('[data-steer-text]');
   if (sd) ui.steerDraft = { name, v: sd.value, f: document.activeElement === sd, a: sd.selectionStart, b: sd.selectionEnd };
   const st = d.status, pr = d.pr || {};
-  const pill = st.state === 'running' ? '<span class="pill running"><span class="spin" style="width:10px;height:10px"></span>Test running</span>' : '<span class="pill ' + esc(st.verdict || st.state) + '">' + esc(st.verdict ? VERDICT[st.verdict] : STATE[st.state]) + '</span>';
-  const tabs = [['summary', 'Summary'], ['report', 'Report'], ['shots', 'Screenshots', d.shots.length], ['evidence', 'Evidence', d.evidence.length], ['history', 'History'], ['run', 'Run']];
-  const body = (ui.tab === 'summary' ? fixCard(d) : '') + { summary: summaryTab, report: reportTab, shots: shotsTab, evidence: evidenceTab, history: historyTab, run: runTab }[ui.tab](d);
+  const pill = st.state === 'running' ? '<span class="pill running"><span class="spin" style="width:10px;height:10px"></span>Test running</span>' : '<span class="pill ' + esc(st.verdict || st.state) + '">' + esc(st.verdict ? VERDICT[st.verdict] : stateOf(st)) + '</span>';
+  const tabs = [['summary', 'Summary'], ['report', 'Report'], ['shots', 'Screenshots', d.shots.length], ['evidence', 'Evidence', d.evidence.length], ['history', 'History'], ['ci', 'CI'], ['run', 'Run']];
+  const body = (ui.tab === 'summary' ? fixCard(d) + stackCard(d) : '') + ({ summary: summaryTab, report: reportTab, shots: shotsTab, evidence: evidenceTab, history: historyTab, ci: ciTab, run: runTab }[ui.tab] || summaryTab)(d);
   const idx = Math.max(-1, ...st.reached.map((id) => d.stages.findIndex((s) => s.id === id)));
   $('#main').innerHTML =
-    '<div class="topbar">' + menuBtn + showSideBtn() + '<span class="title">' + esc(pr.title || d.name) + '</span><span class="sub">' + esc(REPO[(pr.url || '').split('/')[4]] || '') + ' #' + esc(pr.number) + (st.model ? ' · ' + esc(models(st.model)) : '') + (d.usage ? ' · ' + fmtMin(d.usage.wallMs) : '') + '</span>' + runPicker(d) + '<span class="sp"></span>' + pill +
+    '<div class="topbar">' + menuBtn + showSideBtn() + '<span class="title">' + esc(pr.title || d.name) + '</span><span class="sub">' + esc(REPO[(pr.url || '').split('/')[4]] || '') + ' #' + esc(pr.number) + (st.model ? ' · ' + esc(models(st.model)) : '') + (d.usage ? ' · ' + fmtMin(d.usage.wallMs) : '') + (d.control ? ' · ' + (d.control.mode === 'manual' ? 'Manual mode' : 'Auto mode') + (d.control.paused ? ', queue paused' : '') + (d.control.waits === 'manual' ? ', the next test waits for you' : d.control.waits === 'held' ? ', next test held' : d.control.inLine ? ', next test queued' : '') : '') + '</span>' + runPicker(d) + '<span class="sp"></span>' + pill +
     (d.comment ? '<button class="btn wide" data-act="copy">Copy PR comment</button>' : '') +
     (st.posted ? '<a class="btn wide" href="' + esc(st.posted.url) + '" target="_blank" rel="noopener" title="Posted ' + esc(new Date(st.posted.at).toLocaleString()) + '. Labels: ' + esc((st.posted.labels || []).join(', ')) + '">Posted on PR</a>' : '') +
     fixBtn(d) +
@@ -1958,10 +2154,34 @@ document.addEventListener('click', async (e) => {
   if (rv) { rv.disabled = true; const r = await post('/api/runs/' + encodeURIComponent(route()) + '/review', { key: rv.dataset.review, state: rv.dataset.state || null, title: rv.dataset.title }); if (r.error) await tell('Not saved', r.error); else if (r.pr && r.pr !== 'updated') await tell('Saved here only', 'The PR comment was ' + r.pr + '.'); ui.key = ''; return tick(); }
   const testBtn = t.closest('[data-test]');
   if (testBtn) { const [repo, pr] = testBtn.dataset.test.split('#'); testBtn.disabled = true; testBtn.textContent = 'Queuing…'; const r = await post('/api/test', { repo, pr: Number(pr), full: testBtn.dataset.full === '1', force: testBtn.dataset.force === '1' }); if (r.error) await tell('Not queued', r.error); return refreshPrs(); }
+  // The queue's switches, and starting what was chosen (lib/queuectl.mjs on the server).
+  const qm = t.closest('[data-qmode]');
+  if (qm) {
+    if (qm.classList.contains('on')) return;
+    // What waited in manual mode starts once it is auto: say so first.
+    const waiting = (ui.prs?.control?.queue || []).filter((q) => q.waits === 'manual').length;
+    if (qm.dataset.qmode === 'auto' && waiting && !(await ask({ title: 'Switch to auto?', body: waiting + ' pull request' + (waiting === 1 ? ' waits' : 's wait') + ' in the line. In auto mode ' + (waiting === 1 ? 'it starts' : 'they start') + ' one at a time, with CI. Remove any you do not want tested first.', ok: 'Switch to auto' }))) return;
+    const r = await post('/api/queue/control', { mode: qm.dataset.qmode }); if (r.error) await tell('Not changed', r.error); return refreshPrs();
+  }
+  const qp = t.closest('[data-qpause]');
+  if (qp) { qp.disabled = true; const r = await post('/api/queue/control', { paused: qp.dataset.qpause === '1' }); if (r.error) await tell('Not changed', r.error); return refreshPrs(); }
+  const one = t.closest('[data-startone]');
+  if (one) { const [repo, pr] = one.dataset.startone.split('#'); one.disabled = true; const r = await post('/api/queue/start', { prs: [{ repo, pr: Number(pr) }] }); if (r.error) await tell('Not started', r.error); return refreshPrs(); }
+  if (t.closest('[data-selclear]')) { ui.sel.clear(); ui.key = ''; return renderPrs(true); }
+  const ss = t.closest('[data-startsel]');
+  if (ss) {
+    const prs = [...ui.sel].map((k) => { const i = k.lastIndexOf('#'); return { repo: k.slice(0, i), pr: Number(k.slice(i + 1)) }; });
+    ss.disabled = true;
+    const r = await post('/api/queue/start', { prs, full: ss.dataset.full === '1' });
+    if (r.error) await tell('Not started', r.error); else ui.sel.clear();
+    return refreshPrs();
+  }
+  const cr = t.closest('[data-ci-run]');
+  if (cr) { const [repo, pr] = cr.dataset.ciRun.split('#'); cr.disabled = true; const r = await post('/api/ci/run', { repo, pr: Number(pr) }); if (r.error) await tell('CI not started', r.error); ui.key = ''; return renderRun(true); }
   const unq = t.closest('[data-unqueue]');
   if (unq) { const [repo, pr] = unq.dataset.unqueue.split('#'); unq.disabled = true; await post('/api/unqueue', { repo, pr: Number(pr) }); return refreshPrs(); }
   const row = t.closest('[data-open]');
-  if (row && !t.closest('a, button')) { location.hash = row.dataset.open; return; }
+  if (row && !t.closest('a, button, input')) { location.hash = row.dataset.open; return; }
   const repo = t.closest('[data-repo]');
   if (repo) { ui.repo = repo.dataset.repo; store.set('qa-repo', ui.repo); writeUrl(); ui.sideKey = ''; ui.key = ''; $('#app').classList.remove('sideopen'); if (route()) location.hash = ''; else { renderSide(); renderPrs(true); } return; }
   const filter = t.closest('[data-filter]');
@@ -2012,6 +2232,8 @@ document.addEventListener('click', async (e) => {
     const b = t.closest('[data-act]'); b.disabled = true; b.textContent = 'Posting';
     const r = await post('/api/runs/' + encodeURIComponent(route()) + '/post');
     if (r?.error) await tell('Not posted', r.error);
+    else if (r?.already) await tell('Already posted', 'This report is on the pull request already.');
+    else if (r?.failed) await tell('Not everything went through', r.posted.filter((m) => m.failed).map((m) => m.key + (m.why ? ': ' + m.why : '')).join(' | ') + '. Post again sends only what is missing.');
     ui.key = ''; return tick();
   }
   if (act === 'copy') { const b = t.closest('[data-act]'); try { await navigator.clipboard.writeText(ui.data.comment.replace(/\]\(\/evidence\/[^/]+\//g, '](evidence/')); b.textContent = 'Copied'; } catch { b.textContent = 'Copy failed'; } setTimeout(() => (b.textContent = 'Copy PR comment'), 1500); return; }
@@ -2195,7 +2417,7 @@ async function renderPrPage() {
   $('#main').innerHTML = '<div class="topbar">' + menuBtn + showSideBtn() + '<span class="title">' + esc(h?.title || 'Pull request') + '</span><span class="sub">' + esc(REPO[short] || short) + ' #' + num + '</span><span class="sp"></span><a class="btn" href="' + esc(h?.url || '#') + '" target="_blank" rel="noopener">Open PR</a></div>' +
     '<div class="scroll"><div class="wrap">' +
     (p ? '<div class="prstate">' + prRow(p) + '</div>' : '') +
-    (runs.length ? '<h3 class="h">Miu runs<small>' + runs.length + '</small></h3><div class="runlist">' + runs.map((r) => '<a class="slow" href="#' + esc(r.name) + '"><span class="dot ' + esc(r.state === 'running' ? 'running' : (r.verdict || r.state)) + '"></span><span>' + esc(r.verdict ? VERDICT[r.verdict] : STATE[r.state] || r.state) + '</span><span class="sp"></span><span class="m">' + ago(r.mtime) + '</span></a>').join('') + '</div>' : '') +
+    (runs.length ? '<h3 class="h">Miu runs<small>' + runs.length + '</small></h3><div class="runlist">' + runs.map((r) => '<a class="slow" href="#' + esc(r.name) + '"><span class="dot ' + esc(r.state === 'running' ? 'running' : (r.verdict || r.state)) + '"></span><span>' + esc(r.verdict ? VERDICT[r.verdict] : stateOf(r)) + '</span><span class="sp"></span><span class="m">' + ago(r.mtime) + '</span></a>').join('') + '</div>' : '') +
     '<h3 class="h">History<small>comments, commits, labels and reviews, oldest first</small></h3>' + timelineHtml(h) + '</div></div>';
   if (scroll) $('.scroll').scrollTop = scroll;
 }
@@ -2227,7 +2449,7 @@ function notifyFinished(runs) {
   if (lastStates && store.get('qa-notify', false) && 'Notification' in window && Notification.permission === 'granted') {
     for (const r of runs) {
       if (lastStates.get(r.name) === 'running' && r.state !== 'running') {
-        const n = new Notification((r.verdict ? VERDICT[r.verdict] : STATE[r.state]) + ': ' + (REPO[repoOf(r.repo)] || '') + ' #' + r.number, { body: r.title, tag: r.name });
+        const n = new Notification((r.verdict ? VERDICT[r.verdict] : stateOf(r)) + ': ' + (REPO[repoOf(r.repo)] || '') + ' #' + r.number, { body: r.title, tag: r.name });
         n.onclick = () => { window.focus(); location.hash = r.name; };
       }
     }

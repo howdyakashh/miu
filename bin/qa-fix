@@ -23,15 +23,18 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validate, loadLedger, forMember } from '../lib/report.mjs';
+import { loadRunWaivers, memberMatcher } from '../lib/waivers.mjs';
 import { runAgent } from '../lib/agent.mjs';
 import { engineOf, ENGINES, resolveModel } from '../lib/engines.mjs';
 import { authFor, applyAuth, scrub, secrets, readSecret } from '../lib/connections.mjs';
 import { AGENT_USER, shareRunDir, agentBasePath } from '../lib/agentuser.mjs';
 import { readInstruction } from '../lib/instructions.mjs';
 import { recordRefusal, refusalIn } from '../lib/authrefused.mjs';
+import { adminHold } from '../lib/preflight.mjs';
 import { fixToolRule } from '../lib/rules.mjs';
 import { findings, findingsMd, checkChange, commitMessage, outcome, branchProblem, checkProbe } from '../lib/fix.mjs';
 import { fetchRef, checkoutSlot, ensureDeps, CACHE, redact } from '../lib/worktrees.mjs';
+import { qasiteShim } from '../lib/lane.mjs';
 import { ensureSites, mount, reset } from '../lib/warmsites.mjs';
 import { profiles, profileOf } from '../lib/project.mjs';
 import { withRex } from '../lib/rexmcp.mjs';
@@ -76,6 +79,8 @@ async function finish(state, extra = {}) {
 }
 
 // ---------------------------------------------------------------- 1. check
+const hold = adminHold();
+if (hold) await finish('failed', { reason: `nothing starts now: ${hold}` });
 const now = await gh.getPr(repo, pr);
 // Without pushing, a fix of an older commit harms nothing (a try-out).
 if (now.headRefOid !== sha && !flag('--no-push')) await finish('moved', { reason: `the pull request moved to ${now.headRefOid.slice(0, 7)} after the test, so the findings may not apply` });
@@ -85,7 +90,9 @@ if (blocked) await finish('refused', { reason: blocked });
 // A paired run's findings for this pull request: its own and the shared ones.
 const all = validate(readJson(path.join(runDir, 'results.json')) ?? { criteria: [], issues: [] }, loadLedger(runDir), runDir, { uploaded: true }).results;
 const own = repo.split('/')[1];
-const mine = forMember(all, `${repo}#${pr}`, (ref) => {
+const members = loadRunWaivers(runDir).members;
+const key = members?.find((m) => m.repo.toLowerCase() === repo.toLowerCase() && Number(m.pr) === Number(pr))?.key ?? `${repo}#${pr}`;
+const mine = forMember(all, key, members?.length ? memberMatcher(members) : (ref) => {
   const s = String(ref ?? '').toLowerCase();
   const n = Number(s.match(/#\s*(\d+)/)?.[1] ?? s.match(/(\d+)\s*$/)?.[1]);
   // The longest name first: "plugin" is in "plugin-pro".
@@ -111,7 +118,7 @@ try {
   // Two fetches into one bare clone can trip over each other's lock.
   for (let i = 1; ; i++) { try { fetchRef(repo, `refs/pull/${pr}/head`, gitAuth, gitFallback); break; } catch (e) { if (i >= 3) throw e; await new Promise((r) => setTimeout(r, 5000)); } }
   dir = checkoutSlot(repo, 'fix', sha);
-  const did = ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback });
+  const did = ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback, who: `${repo}#${pr}` });
   log(`checkout ${sha.slice(0, 7)} in ${dir}${did.length ? ` (${did.join(', ')})` : ''}`);
   if (AGENT_USER) {
     shareRunDir(dir); shareRunDir(fixDir);
@@ -134,7 +141,7 @@ if (profile?.kind === 'wp-plugin' && !flag('--no-site')) {
       const sib = profileOf(profile.sibling.repo);
       const sibSha = fetchRef(profile.sibling.repo, sib?.base_branch ?? 'dev', await gh.gitAuthEnv(profile.sibling.repo), await gh.gitAuthEnv(profile.sibling.repo, { fallback: true }).catch(() => null));
       const sibDir = checkoutSlot(profile.sibling.repo, 'fixbase', sibSha);
-      ensureDeps(sibDir, { env: { ...(await gh.composerAuthEnv(profile.sibling.repo).catch(() => ({}))), ...process.env }, fallbackEnv: await gh.composerAuthEnv(profile.sibling.repo, { fallback: true }).catch(() => null) });
+      ensureDeps(sibDir, { who: 'base', env: { ...(await gh.composerAuthEnv(profile.sibling.repo).catch(() => ({}))), ...process.env }, fallbackEnv: await gh.composerAuthEnv(profile.sibling.repo, { fallback: true }).catch(() => null) });
       plugins[profile.sibling.slug] = sibDir;
       log(`${profile.sibling.label} ${sib?.base_branch ?? 'dev'} at ${sibSha.slice(0, 7)} beside it`);
     }
@@ -160,7 +167,7 @@ const binDir = path.join(fixDir, 'bin');
 fs.mkdirSync(binDir, { recursive: true });
 for (const [name, target] of [['qa-evidence', 'bin/qa-evidence'], ['qasite', 'bin/qasite']]) {
   const exe = AGENT_USER && name === 'qasite' ? AGENT_QASITE : path.join(ROOT, target);
-  fs.writeFileSync(path.join(binDir, name), `#!/usr/bin/env bash\nexec "${exe}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, name), name === 'qasite' ? qasiteShim(exe) : `#!/usr/bin/env bash\nexec "${exe}" "$@"\n`, { mode: 0o755 });
 }
 if (AGENT_USER) shareRunDir(fixDir);
 

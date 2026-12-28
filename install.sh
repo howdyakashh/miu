@@ -12,13 +12,17 @@
 #   --user NAME     the account Miu runs as (default: miu; an existing one is kept)
 #   --agent-user NAME  the account the AI agent runs as (default: miu-agent)
 #   --no-agent-user run the AI agent as Miu's own account (not recommended)
+#   --sandbox-user NAME  let Miu run CI workflows through Sandbox, as this account
+#                   (the one that owns Sandbox on this server); see docs/install.md
 #
 # What it sets up (docs/install.md has the detail):
 #   - two accounts: `miu` runs the dashboard, rexenv and holds every secret;
 #     `miu-agent` runs the AI agent and can read none of that
 #   - rexenv, headless, as `miu`, for the disposable WordPress sites
 #   - Node, the claude and codex CLIs and Chromium, in /opt/miu
-#   - Miu in /srv/miu, as the systemd service `miu`, on 127.0.0.1:4747
+#   - Miu in /srv/miu-releases/<commit>, /srv/miu a symlink to the current one
+#     (bin/miu-release), its data in /srv/miu-data, as the systemd service
+#     `miu`, on 127.0.0.1:4747
 #   - a key that seals Miu's stored tokens, kept as a systemd credential
 #
 # Running it again updates Miu and keeps its data, settings and sign-ins.
@@ -31,6 +35,7 @@ AGENT_USER_ON=1
 NODE_MAJOR=24
 MIU_USER=miu
 AGENT_USER=miu-agent
+SANDBOX_USER=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,7 +45,8 @@ while [ $# -gt 0 ]; do
     --user) MIU_USER="${2:-}"; shift 2 ;;
     --agent-user) AGENT_USER="${2:-}"; shift 2 ;;
     --no-agent-user) AGENT_USER_ON=0; shift ;;
-    -h|--help) sed -n '2,23p' "$0" 2>/dev/null || true; exit 0 ;;
+    --sandbox-user) SANDBOX_USER="${2:-}"; shift 2 ;;
+    -h|--help) sed -n '2,25p' "$0" 2>/dev/null || true; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -57,10 +63,12 @@ command -v systemctl >/dev/null || die "Miu needs systemd."
 case "$(uname -m)" in x86_64) NODE_ARCH=x64 ;; aarch64|arm64) NODE_ARCH=arm64 ;; *) die "Miu runs on x86_64 and arm64; this is $(uname -m)." ;; esac
 if [ -n "$DOMAIN" ] && ! [[ "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then die "--domain takes a host name, like miu.example.com"; fi
 [[ "$MIU_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "--ref takes a branch or tag name"
-for u in "$MIU_USER" "$AGENT_USER"; do [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "not an account name: $u"; done
+for u in "$MIU_USER" "$AGENT_USER" ${SANDBOX_USER:+"$SANDBOX_USER"}; do [[ "$u" =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || die "not an account name: $u"; done
 [ "$MIU_USER" != "$AGENT_USER" ] || die "--user and --agent-user must differ"
 
 APP=/srv/miu
+RELEASES=/srv/miu-releases
+DATA=/srv/miu-data
 OPT=/opt/miu
 ETC=/etc/miu
 LIB=/usr/local/lib/miu
@@ -70,7 +78,8 @@ export DEBIAN_FRONTEND=noninteractive
 say "Installing system packages"
 apt-get update -qq
 # iproute2 and systemd-resolved carry rexenv's .rex names; a minimal image can lack them.
-apt-get install -y -qq git curl ca-certificates gnupg acl jq unzip xz-utils xvfb xauth ffmpeg iproute2 systemd-resolved default-mysql-client-core \
+# libnss3-tools (certutil) lets the screenshot browser trust the QA sites (lib/qacert.mjs).
+apt-get install -y -qq git curl ca-certificates gnupg acl jq unzip xz-utils xvfb xauth ffmpeg iproute2 systemd-resolved default-mysql-client-core libnss3-tools \
   php-cli php-xml php-mbstring php-curl php-zip php-mysql php-gd php-intl composer >/dev/null
 if ! command -v gh >/dev/null; then
   install -d -m 0755 /etc/apt/keyrings
@@ -141,26 +150,38 @@ systemctl enable --now rexenv-headless.service >/dev/null
 
 # --------------------------------------------------------------------- miu
 say "Installing Miu ($MIU_REF)"
-git config --system --add safe.directory "$APP" 2>/dev/null || true
-if [ ! -d "$APP/.git" ]; then
-  # A folder without git (Miu copied in by hand): adopt it in place, so its
-  # runs/ and .cache/ (ignored by git) stay where they are.
-  install -d -m 0755 "$APP"
-  git -C "$APP" init -q
-  git -C "$APP" remote add origin "$MIU_REPO"
-fi
-git -C "$APP" remote set-url origin "$MIU_REPO"
-git -C "$APP" fetch -q --depth 1 origin "$MIU_REF"
-git -C "$APP" reset -q --hard FETCH_HEAD
-git -C "$APP" clean -fdq   # files of an older copy; ignored data stays
-chown root:root "$APP"
-(cd "$APP" && npm ci --silent --no-fund --no-audit --omit=dev >/dev/null)
-install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$APP/runs" "$APP/.cache"
+# Each commit gets a folder of its own; /srv/miu points at the current one
+# (bin/miu-release). An older install's /srv/miu folder is kept as a release,
+# its runs/, .cache/ and .agent-codex/ moved to $DATA.
+install -d -m 0755 "$RELEASES" "$LIB"
+[ -d "$RELEASES/repo.git" ] || git init -q --bare "$RELEASES/repo.git"
+git -C "$RELEASES/repo.git" remote remove origin 2>/dev/null || true
+git -C "$RELEASES/repo.git" remote add origin "$MIU_REPO"
+git -C "$RELEASES/repo.git" fetch -q --no-tags origin "+$MIU_REF:refs/miu-release/install"
+MIU_SHA=$(git -C "$RELEASES/repo.git" rev-parse --verify "refs/miu-release/install^{commit}")
+git -C "$RELEASES/repo.git" show "$MIU_SHA:bin/miu-release" > "$LIB/.miu-release.new" 2>/dev/null || die "$MIU_REF has no bin/miu-release: this installer needs a Miu with side-by-side releases"
+install -o root -g root -m 0755 "$LIB/.miu-release.new" "$LIB/miu-release" && rm -f "$LIB/.miu-release.new"
+# The account a pull request's own code runs as; the deploy refuses without it.
+tmp=$(mktemp -d)
+for f in miu-checks-setup miu-check-exec; do git -C "$RELEASES/repo.git" show "$MIU_SHA:bin/$f" > "$tmp/$f" 2>/dev/null || rm -f "$tmp/$f"; done
+[ ! -f "$tmp/miu-checks-setup" ] || MIU_USER="$MIU_USER" bash "$tmp/miu-checks-setup" "$tmp/miu-check-exec"
+rm -rf "$tmp"
+# It also writes miu.service.d/20-miu-release.conf: MIU_RUNS and QA_CACHE_DIR
+# name the data by its real folders in $DATA, the same in every release.
+MIU_USER="$MIU_USER" MIU_REPO_URL="$MIU_REPO" "$LIB/miu-release" deploy "$MIU_SHA" --no-restart
+install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$DATA/runs" "$DATA/.cache"
 if [ "$AGENT_USER_ON" = 1 ]; then
   # The agent passes through runs/ to its own run folder (Miu grants each one).
-  setfacl -m "u:$AGENT_USER:--x" "$APP/runs"
-  install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$APP/.agent-codex"
-  setfacl -m "u:$AGENT_USER:--x" "$APP/.agent-codex"
+  setfacl -m "u:$AGENT_USER:--x" "$DATA/runs"
+  install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$DATA/.agent-codex"
+  setfacl -m "u:$AGENT_USER:--x" "$DATA/.agent-codex"
+  # The checkouts a run links at src/<label> (lib/worktrees.mjs, .cache/wt): the
+  # agent reads them (read_first, the PR's source) and never writes there. The
+  # default entry gives new slots and files the same.
+  install -d -o "$MIU_USER" -g "$MIU_USER" -m 0750 "$DATA/.cache/wt"
+  setfacl -m "u:$AGENT_USER:--x" "$DATA/.cache"
+  setfacl -R -m "u:$AGENT_USER:rX,d:u:$AGENT_USER:rX" "$DATA/.cache/wt" \
+    || say "Some checkout files changed during the ACL update; the default entry covers new ones"
 fi
 
 say "Installing Chromium"
@@ -201,9 +222,11 @@ exec /usr/bin/rex mcp
 EOF
   cat > "$LIB/qasite" <<EOF
 #!/bin/bash
-# qasite for the agent account, run as $MIU_USER: reset or log in to a QA site.
-case "\${1:-}:\${2:-}" in reset:pr|reset:dev|reset:fix|login:pr|login:dev|login:fix|info:) ;; *) echo "usage: qasite reset|login pr|dev|fix, or qasite info" >&2; exit 2 ;; esac
-export HOME=$MIU_HOME USER=$MIU_USER XDG_RUNTIME_DIR=/run/user/$MIU_UID PATH=$OPT/node/bin:/usr/bin:/bin QA_CACHE_DIR=$APP/.cache MIU_PROFILES=$ETC/profiles
+# qasite for the agent account, run as $MIU_USER: reset or log in to a QA site,
+# use the lane's server rig, switch a site's PHP version (lib/rig.mjs), or run
+# a long wp-cli command as a job (lib/wpjob.mjs); each checks the rest of the arguments.
+case "\${1:-}:\${2:-}" in reset:pr|reset:dev|reset:fix|login:pr|login:dev|login:fix|info:|server:pr|server:dev|move:pr|move:dev|php:pr|php:dev|php:7.4|php:8.3|php:8.5|rig:start|rig:reload|rig:stop|rig:show|rig:default|rig:put|rig:rm|job:start|job:status|job:output|job:stop|job:list) ;; *) echo "usage: qasite reset|login pr|dev|fix, qasite info, qasite server|move|php pr|dev ..., qasite rig ..., or qasite job ..." >&2; exit 2 ;; esac
+export HOME=$MIU_HOME USER=$MIU_USER XDG_RUNTIME_DIR=/run/user/$MIU_UID PATH=$OPT/node/bin:/usr/bin:/bin QA_CACHE_DIR=$DATA/.cache MIU_PROFILES=$ETC/profiles
 cd $APP && exec node lib/warmsites.mjs "\$@"
 EOF
   printf '#!/bin/bash\nexec sudo -n -u %s %s/rex-mcp\n' "$MIU_USER" "$LIB" > "$LIB/rex-as-qa"
@@ -266,12 +289,106 @@ if [ "$AGENT_USER_ON" = 1 ]; then
   setenv MIU_AGENT_CLAUDE "$OPT/node/bin/claude"
   setenv MIU_AGENT_CODEX "$OPT/node/bin/codex"
   setenv MIU_AGENT_BASE_PATH "$OPT/agent-bin:$OPT/node/bin:/usr/local/bin:/usr/bin:/bin"
-  setenv MIU_AGENT_CODEX_DIR "$APP/.agent-codex"
+  setenv MIU_AGENT_CODEX_DIR "$DATA/.agent-codex"
 fi
 if [ -n "$DOMAIN" ]; then
   setenv MIU_PUBLIC_URL "https://$DOMAIN"
   # Behind the proxy every request comes from 127.0.0.1: require sign-in from the start.
   setenv MIU_AUTH github
+fi
+
+# A later run without --sandbox-user keeps the account an earlier run set. That
+# is kept where only root can write: it decides a sudo rule, and $ENVF is $MIU_USER's.
+[ -n "$SANDBOX_USER" ] || SANDBOX_USER=$(cat "$LIB/sandbox-user" 2>/dev/null || true)
+if [ -n "$SANDBOX_USER" ]; then
+  [ "$SANDBOX_USER" != root ] || die "--sandbox-user: use the account that owns Sandbox, not root"
+  id "$SANDBOX_USER" >/dev/null 2>&1 || die "--sandbox-user: no account named $SANDBOX_USER"
+  say "Letting Miu run CI workflows as $SANDBOX_USER"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-yaml >/dev/null
+  install -d -m 0755 "$LIB"
+  echo "$SANDBOX_USER" > "$LIB/sandbox-user"
+  # CI job containers go here (bin/miu-sandbox-ci passes --cgroup-parent), capped
+  # together; stop them all with: systemctl stop miu-ci.slice
+  cat > /etc/systemd/system/miu-ci.slice <<SLICE
+[Unit]
+Description=Miu's Sandbox CI job containers (capped)
+[Slice]
+MemoryAccounting=yes
+MemoryMax=4G
+CPUWeight=20
+CPUQuota=400%
+SLICE
+  systemctl daemon-reload
+  cat > /etc/sudoers.d/miu-sandbox-ci.tmp <<EOF
+# $MIU_USER may hand a pull request's files to Sandbox CI as $SANDBOX_USER, nothing else.
+# Each release runs its own copy (bin/miu-release: $LIB/versions/<commit>, root's).
+$MIU_USER ALL=($SANDBOX_USER) NOPASSWD: $LIB/sandbox-ci, $LIB/versions/*/sandbox-ci
+# ... and add, read and remove its pull requests' test stacks (fixed verbs, checked arguments).
+$MIU_USER ALL=($SANDBOX_USER) NOPASSWD: $LIB/pr-stack
+EOF
+  visudo -cqf /etc/sudoers.d/miu-sandbox-ci.tmp || die "the Sandbox CI sudoers rule did not validate"
+  chmod 0440 /etc/sudoers.d/miu-sandbox-ci.tmp && mv /etc/sudoers.d/miu-sandbox-ci.tmp /etc/sudoers.d/miu-sandbox-ci
+  # The Sandbox account (its agents and jobs) may read run outputs as $MIU_USER,
+  # through one read-only helper that refuses credentials (bin/miu-run-read).
+  cat > /etc/sudoers.d/miu-run-read.tmp <<EOF
+# $SANDBOX_USER may list and read Miu's run outputs, read-only, as $MIU_USER.
+$SANDBOX_USER ALL=($MIU_USER) NOPASSWD: $LIB/run-read
+EOF
+  visudo -cqf /etc/sudoers.d/miu-run-read.tmp || die "the run-read sudoers rule did not validate"
+  chmod 0440 /etc/sudoers.d/miu-run-read.tmp && mv /etc/sudoers.d/miu-run-read.tmp /etc/sudoers.d/miu-run-read
+  # The server's CI secrets each repository's workflows may name
+  # ($ETC/ci-secret-names: `owner/name NAME,NAME` lines). Every release's worker
+  # reads it and refuses a run that names one not listed, so it is made before
+  # the first worker is installed: empty, so no CI secret reaches a run until
+  # root lists it. An existing list is never touched.
+  if [ ! -e "$ETC/ci-secret-names" ] && [ ! -L "$ETC/ci-secret-names" ]; then
+    install -d -o root -g root -m 0755 "$ETC"
+    install -o root -g root -m 0644 /dev/null "$ETC/ci-secret-names"
+  fi
+  # After the rule, which decides whether each release calls its own copy.
+  # The current release's worker, ci-mirror, PR-stack helper (a stack
+  # provider's own, $LIB/pr-stack.provider, for a release that has none:
+  # docs/providers.md) and GitHub's SSH host key (for repositories
+  # CI reads with a deploy key, /etc/miu/ci-mirrors), in $LIB/versions/<commit>,
+  # behind $LIB/sandbox-ci, $LIB/ci-mirror and $LIB/pr-stack.
+  "$LIB/miu-release" worker
+  setenv MIU_SANDBOX_USER "$SANDBOX_USER"
+  setenv MIU_SANDBOX_WORKER "$LIB/sandbox-ci"
+  # Repositories CI reads with a deploy key ($ETC/ci-mirrors: repository, key
+  # file, fingerprint). bin/miu-ci-mirror fetches them as its own account, which
+  # holds nothing but those keys and its mirrors, never as $SANDBOX_USER. Each
+  # sudo rule names one listed repository exactly; run this again after
+  # changing the list. Put each key in /var/lib/miu-mirror/keys, owned by
+  # miu-mirror, mode 600.
+  MIRROR_USER=miu-mirror
+  id "$MIRROR_USER" >/dev/null 2>&1 || useradd --system --user-group --home-dir /var/lib/miu-mirror --shell /usr/sbin/nologin "$MIRROR_USER"
+  # An account made some other way may have a shell, groups (docker) or another home.
+  [ "$(getent passwd "$MIRROR_USER" | cut -d: -f6,7)" = "/var/lib/miu-mirror:/usr/sbin/nologin" ] || die "$MIRROR_USER exists with another home or a login shell; fix or remove it first"
+  [ "$(id -Gn "$MIRROR_USER")" = "$MIRROR_USER" ] && [ "$(id -u "$MIRROR_USER")" -ne 0 ] && [ "$(id -g "$MIRROR_USER")" -ne 0 ] \
+    && [ "$(getent group "$MIRROR_USER" | cut -d: -f3)" = "$(id -g "$MIRROR_USER")" ] \
+    && [ "$(getent passwd | awk -F: -v g="$(id -g "$MIRROR_USER")" '$4 == g' | wc -l)" = 1 ] || die "$MIRROR_USER must be an ordinary account in its own group only (it is in: $(id -Gn "$MIRROR_USER")); it must hold nothing else"
+  install -d -o "$MIRROR_USER" -g "$MIRROR_USER" -m 0700 /var/lib/miu-mirror /var/lib/miu-mirror/keys /var/lib/miu-mirror/mirrors
+  {
+    echo "# $MIU_USER may fetch each repository $ETC/ci-mirrors lists, as $MIRROR_USER, and nothing else."
+    if [ -f "$ETC/ci-mirrors" ]; then
+      [[ ! -L "$ETC/ci-mirrors" && $(stat -c '%u %a' "$ETC/ci-mirrors") =~ ^0\ [0-7][0145][45]$ ]] || die "$ETC/ci-mirrors must be root's own file, mode 644"
+      while read -r r _ || [ -n "$r" ]; do
+        [[ -z $r || $r == \#* ]] && continue
+        [[ $r =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ ]] || die "$ETC/ci-mirrors: not a repository name: $r"
+        echo "$MIU_USER ALL=($MIRROR_USER) NOPASSWD: $LIB/ci-mirror $r"
+      done < "$ETC/ci-mirrors"
+    fi
+  } > /etc/sudoers.d/miu-ci-mirror.tmp
+  visudo -cqf /etc/sudoers.d/miu-ci-mirror.tmp || die "the deploy-key sudoers rules did not validate"
+  chmod 0440 /etc/sudoers.d/miu-ci-mirror.tmp && mv /etc/sudoers.d/miu-ci-mirror.tmp /etc/sudoers.d/miu-ci-mirror
+  setenv MIU_CI_MIRROR_USER "$MIRROR_USER"
+  setenv MIU_CI_MIRROR_HELPER "$LIB/ci-mirror"
+  # Sandbox runs act with --pull=false, so the runner image has to be here already.
+  # Miu runs jobs with --as-runner: ubuntu-latest and ubuntu-22.04 run in this image.
+  sudo -u "$SANDBOX_USER" -H docker pull -q catthehacker/ubuntu:runner-22.04 >/dev/null || say "Could not pull the CI runner image as $SANDBOX_USER; CI workflows will fail until it is there."
+  # The job's runner user is uid 1001 and writes to the workspace this account owns.
+  [ "$(id -u "$SANDBOX_USER")" = 1001 ] || say "$SANDBOX_USER is uid $(id -u "$SANDBOX_USER"), not 1001, the runner user in CI jobs; CI reports \"not run\" until the Sandbox account is uid 1001."
+  sudo -u "$SANDBOX_USER" -H sh -c 'command -v act' >/dev/null || say "act is not installed for $SANDBOX_USER; CI workflows will report \"not run\" until it is."
 fi
 
 # The unit below loads the key itself; an older drop-in that did would load it twice.
@@ -309,7 +426,7 @@ systemctl restart miu.service
 # wait while rexenv downloads MySQL and PHP; a second try finishes what a slow
 # first one left.
 say "Preparing the QA sites (the first time takes a few minutes)"
-prep() { (cd "$APP" && as_miu env HOME="$MIU_HOME" QA_CACHE_DIR="$APP/.cache" MIU_PROFILES="$ETC/profiles" timeout 1500 \
+prep() { (cd "$APP" && as_miu env HOME="$MIU_HOME" QA_CACHE_DIR="$DATA/.cache" MIU_PROFILES="$ETC/profiles" timeout 1500 \
   node --input-type=module -e 'await (await import("./lib/warmsites.mjs")).ensureSites(() => {}, ["pr", "dev"]);') >/tmp/miu-sites.log 2>&1; }
 prep || prep || say "The QA sites are not ready yet (see /tmp/miu-sites.log); the first test makes them."
 

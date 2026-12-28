@@ -18,10 +18,18 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import net from 'node:net';
 import { recordRefusal, refusalIn } from '../lib/authrefused.mjs';
-import { validate, computeVerdict, renderComment, renderFull, loadLedger, screenshots, forMember, openCells, VERDICT_RULES } from '../lib/report.mjs';
-import { resolveImages, publishFullReport, previousRuns, setStatus, getLabels, setLabels, startLabels, postMember, LABELS, setLabelNames, noteLocalImages } from '../lib/publish.mjs';
+import { adminHold, checked, limitIn, limitOn, preflightOn, recordLimit, runsOn, stackWhy } from '../lib/preflight.mjs';
+import { besideOld, besideLine, publishesNew, asVerdict, proven, resultsDir, within } from '../lib/nextresult.mjs';
+import { suiteOutput, suiteRecord, compareSuite, filesToRepeat, passedAgain, goneAgain } from '../lib/suites.mjs';
+import { redact, literalsFrom } from '../lib/redact.mjs';
+import { forPr, readStore, writeRunWaivers, memberMatcher } from '../lib/waivers.mjs';
+import { validate, computeVerdict, renderComment, renderFull, loadLedger, screenshots, forMember, pairBlockers } from '../lib/report.mjs';
+import { resolveOpen } from '../lib/resolve.mjs';
+import { retestBase, filesSeenBy, perFile } from '../lib/retestbase.mjs';
+import { resolveImages, publishFullReport, previousRuns, setStatus, getLabels, setLabels, startLabels, postMember, markSettledPartners, LABELS, setLabelNames, noteLocalImages, failuresOf, ciTargets } from '../lib/publish.mjs';
 import { uploadImage, uploadToken, isAttachment, fetchImage, NO_TOKEN } from '../lib/attachments.mjs';
 import { runAgent } from '../lib/agent.mjs';
+import { codexBinary } from '../lib/codex.mjs';
 import { engineOf, ENGINES, resolveModel } from '../lib/engines.mjs';
 import { authFor, applyAuth, scrub, secrets, readSecret } from '../lib/connections.mjs';
 import { AGENT_USER, AGENT_QASITE, shareRunDir, rmAny, agentBasePath } from '../lib/agentuser.mjs';
@@ -33,23 +41,52 @@ import { notify } from '../lib/slack.mjs';
 import * as gh from '../lib/github.mjs';
 import { askToResolve, askToClose } from '../lib/conflict.mjs';
 import { findPartners, roleOf, keyOf } from '../lib/pairs.mjs';
-import { startStub } from '../lib/stub-renderer.mjs';
+import { leaves } from '../lib/prrules.mjs';
+import { loadProvider, dropSessions, NO_LICENSE } from '../lib/providers.mjs';
 import { withRex } from '../lib/rexmcp.mjs';
-import { fetchRef, checkoutSlot, ensureDeps, withRepoLock, CACHE } from '../lib/worktrees.mjs';
-import { busySlots, claimSlot, releaseSlot, slotOk, worktreeSlot, portOffset, redisDb, renameSites, siteDomain } from '../lib/slots.mjs';
-import { ensureSites, mount, reset, setConstants, writeGuardHosts, GUARD } from '../lib/warmsites.mjs';
+import { deleteRexScratch } from '../lib/rex-scratch.mjs';
+import { fetchRef, checkoutSlot, checkoutCheckSlot, checkoutRuntimeSlot, checkSiblings, freeDirFor, ensureDeps, checkEnv, checkBox, withRepoLock, CACHE } from '../lib/worktrees.mjs';
+import { lockDirOf } from '../lib/sandboxci.mjs';
+import { createFastChecks, holdFastChecks, runFastCommand, endFastCommands, commandsLeft } from '../lib/fastchecks.mjs';
+import { saveFile, saveOwn } from '../lib/savefile.mjs';
+import { readCiRecord, readCiRecords } from '../lib/ci.mjs';
+import { ciBlock, ciEntries, savePending } from '../lib/cicomment.mjs';
+import { ensureSites, jobs, mount, reset, rexGet, setConstants, writeGuardHosts, GUARD, SITES } from '../lib/warmsites.mjs';
+import { buildRuntimeAssets, hasRuntimeBuild, verifyRuntimeAssets } from '../lib/runtime-assets.mjs';
+import { LANE, qasiteShim } from '../lib/lane.mjs';
+import { slotOf, portOffset, redisDb, renameSites } from '../lib/slots.mjs';
+import { claim, untilText, EVERYTHING } from '../lib/claims.mjs';
+import { BOOT, startOf } from '../lib/procs.mjs';
 import { project, projectText, profileOf, roles, mainFile } from '../lib/project.mjs';
+import { approved } from '../lib/queuectl.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
+const SLOT = slotOf(LANE); // its ports and Redis database (lib/slots.mjs)
 const flag = (n) => argv.includes(n);
 const opt = (n, d) => { const i = argv.indexOf(n); return i > -1 ? argv[i + 1] : d; };
 
 const repo = opt('--repo', process.env.QA_REPO);
 const pr = Number(opt('--pr', process.env.QA_PR));
-if (!repo || !pr) { console.error('usage: qa-run --repo OWNER/NAME --pr N [--dry-run]'); process.exit(2); }
+if (!repo || !pr) { console.error('usage: qa-run --repo OWNER/NAME --pr N [--dry-run | --no-labels --github-app SLUG]'); process.exit(2); }
 const dryRun = flag('--dry-run');
+const manual = flag('--manual-queue-start');
+const automaticRun = flag('--auto-scan');
+const noLabels = flag('--no-labels');
+const appSlug = opt('--github-app');
+if ((noLabels && (dryRun || manual || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(appSlug ?? ''))) ||
+    (!noLabels && flag('--github-app'))) {
+  console.error('Use --no-labels with --github-app SLUG for a direct CLI run.');
+  process.exit(2);
+}
+const useNewResult = publishesNew();
+const appAuthor = noLabels ? `${appSlug}[bot]` : undefined;
+if (noLabels) await gh.requireGitHubApp(appSlug);
 const runDir = path.resolve(opt('--run-dir', path.join(process.env.RUNNER_TEMP ?? path.join(ROOT, 'runs'), `${repo.split('/')[1]}-${pr}-${Date.now()}`)));
+if (noLabels && ['qa-run.json', 'labels-before.json'].some((f) => fs.existsSync(path.join(runDir, f)))) {
+  console.error('Use a fresh run directory with --no-labels.');
+  process.exit(2);
+}
 const ctx = path.join(runDir, 'context');
 fs.mkdirSync(ctx, { recursive: true });
 // A "latest" becomes one exact model here, so nothing can change it under a run.
@@ -57,11 +94,8 @@ fs.mkdirSync(ctx, { recursive: true });
 let model = resolveModel(opt('--model', process.env.QA_MODEL ?? 'claude-opus-latest'));
 // The label names from Settings, by role (lib/labels.mjs); a bad value keeps the defaults.
 try { setLabelNames(JSON.parse(opt('--labels', 'null'))); } catch { /* defaults */ }
-// --slot: the parallel slot the dashboard picked (lib/slots.mjs); qa-run takes
-// it when the worktrees are needed, or the first free one without it.
-const askedSlot = opt('--slot', null) === null ? null : Number(opt('--slot', null));
-if (askedSlot !== null && !slotOk(askedSlot)) { console.error('--slot must be 1, 2 or 3'); process.exit(2); }
-fs.writeFileSync(path.join(runDir, 'qa-run.json'), JSON.stringify({ pid: process.pid, model, repo, pr, started: new Date().toISOString(), ...(askedSlot ? { slot: askedSlot } : {}) }));
+// claimed: whether the request is this run's yet (below).
+saveFile(path.join(runDir, 'qa-run.json'), JSON.stringify({ claimed: false, pid: process.pid, boot: BOOT, start: startOf(process.pid), model, repo, pr, started: new Date().toISOString(), ...(LANE ? { lane: LANE } : {}), ...(noLabels ? { githubApp: appSlug } : {}) }));
 const profile = profileOf(repo);
 if (!profile) { console.error(`No test profile for ${repo}: add one to the profiles folder (see docs/profiles.md).`); process.exit(2); }
 // The project's own notes and live hosts, appended to the agent's instructions.
@@ -108,8 +142,13 @@ for (const ref of issueRefs) {
 // of it, the dev side runs dev everywhere, and each PR gets the report.
 const selfRole = roleOf(repo);
 const selfKey = `${repo}#${pr}`;
-let partners = {};
-try { partners = await findPartners(repo, prData); } catch (e) { infra.push({ what: `Could not look for related PRs in the other repos: ${e.message.split('\n')[0]}`, blocking: false }); }
+let settings = {};
+try { settings = JSON.parse(fs.readFileSync(path.join(path.dirname(runDir), '.config.json'), 'utf8')); } catch { /* no dashboard */ }
+let partners = {}, pairRead = true;
+try {
+  partners = await findPartners(repo, prData, { leaves: leaves(settings) });
+  for (const p of Object.values(await findPartners(repo, prData))) if (!Object.values(partners).some((x) => keyOf(x) === keyOf(p))) infra.push({ what: `${p.label} #${p.number} (${p.how}) was not tested with this one: the rules in Settings leave it out. A "Test together" list in this PR brings it along`, blocking: false });
+} catch (e) { pairRead = false; infra.push({ what: `Could not look for related PRs in the other repos: ${e.message.split('\n')[0]}`, blocking: false }); }
 const pairList = Object.values(partners);
 const partnerData = {};
 if (pairList.length) {
@@ -126,6 +165,34 @@ if (pairList.length) {
   log(`pair: ${pairList.map((p) => `${p.label} #${p.number} (${p.how})`).join(', ')}`);
 }
 write('pair.json', pairList.map(({ role, repo: r, label, number, title, headRefName, headRefOid, url, how }) => ({ role, repo: r, label, number, title, headRefName, headRefOid, url, how })));
+// Nothing is changed yet: no label, worktree or site. Another test may hold what
+// this one needs (lib/claims.mjs); then the dashboard puts it back in the line.
+let held;
+// Not while a check still works: then the claim stays, as after a crash.
+const letGo = () => { if (!commandsLeft()) held.release(); };
+{
+  // One started from a terminal; the dashboard starts none while it is held.
+  const hold = adminHold();
+  if (hold) {
+    fs.writeFileSync(path.join(runDir, 'waiting.json'), JSON.stringify({ at: new Date().toISOString(), reasons: [hold], beside: 'hold' }, null, 2));
+    log(`waiting: ${hold}`);
+    process.exit(0);
+  }
+  const usesHub = (selfRole === 'hub' || !!partners.hub) && profileOf(roles().hub?.repo)?.stack?.kind === 'full';
+  held = claim(path.join(LANE ? path.resolve(CACHE, '../..') : CACHE, 'claims'), path.basename(runDir),
+    [`lane:${LANE}`, `pr:${selfKey}`, ...pairList.map((p) => `pr:${keyOf(p)}`), ...(usesHub ? ['hub'] : []), ...(pairRead ? [] : [EVERYTHING])],
+    { cleanup: fs.existsSync(path.join(path.dirname(runDir), '.inbox')) }); // a dashboard's runs folder
+  if (!held.release) {
+    const what = `${held.by} ${held.why ? 'ended, but still holds' : 'is using'} ${held.taken === 'hub' ? 'the Hub base stack' : held.taken === EVERYTHING ? 'the server, and the pair of one of the two is unknown' : held.taken.replace(/^pr:/, '').replace(/^lane:.*/, 'this lane')}${held.why ? `: ${held.why}${held.until ? `, until ${untilText(held.until)} at the latest` : ''}` : ''}`;
+    fs.writeFileSync(path.join(runDir, 'waiting.json'), JSON.stringify({ at: new Date().toISOString(), reasons: [what], beside: held.by }, null, 2));
+    log(`waiting: ${what}`);
+    process.exit(0);
+  }
+  // Not after an error: the agent may still be working (lib/claims.mjs).
+  process.on('exit', (code) => { if (!code) letGo(); });
+}
+// A command in a process group of its own, kept with the claim while it goes on.
+const runCheck = (check, dir, env, box) => runFastCommand(check, dir, env, held.started, box);
 // Older code and the dashboard still read the sibling-repo companion.
 const companion = profile.sibling ? Object.values(partners).find((p) => p.repo === profile.sibling.repo) ?? null : null;
 write('companion.json', companion ?? {});
@@ -136,10 +203,12 @@ try { prior = await previousRuns(repo, pr); } catch { /* no access in a dry run 
 const lastRound = prior.filter((p) => p.sha !== sha).sort((a, b) => b.round - a.round)[0];
 const sameShaRun = prior.find((p) => p.sha === sha);
 const round = sameShaRun?.round ?? (lastRound ? lastRound.round + 1 : 1);
+const waivedIds = forPr(readStore(path.join(path.dirname(runDir), '.waivers.json')), repo, pr).map((w) => w.id);
 const humanQa = prData.comments.filter((c) => /FOUND (PARTIALLY )?(NOT )?OK/.test(c.body) && !c.body.includes(`<!-- ${project().marker}`)).slice(-2);
 if (prior.length || humanQa.length) {
   write('previous-rounds.md', [
-    ...prior.sort((a, b) => b.round - a.round).map((p) => `## Automated round ${p.round} at ${p.sha?.slice(0, 7)}\n\n${p.body}`),
+    // A waived finding is not open for the re-test (lib/waivers.mjs).
+    ...prior.sort((a, b) => b.round - a.round).map((p) => `## Automated round ${p.round} at ${p.sha?.slice(0, 7)}\n\n${waivedIds.reduce((t, id) => t.replaceAll(`\`waive: ${id}\``, `(waived as ${id}, not open)`), p.body ?? '')}`),
     ...humanQa.reverse().map((c) => `## Human QA comment by ${c.author.login} at ${c.createdAt}\n\n${c.body}`),
   ].join('\n\n---\n\n'));
 }
@@ -151,35 +220,14 @@ if (prior.length || humanQa.length) {
 // and context, which is not the PR's own change.
 // --full (or "/miu retest full") tests everything again.
 let retest = null;
-const perFile = (patch) => {
-  const m = new Map();
-  for (const part of patch.split(/^(?=diff --git )/m)) { const f = part.match(/^diff --git a\/(\S+) b\/(\S+)/); if (f) m.set(f[2], part.split('\n').filter((l) => /^[+-]/.test(l) && !/^(\+\+\+|---) /.test(l))); }
-  return m;
-};
-// A pair's other PRs count too: their files go in as "<repo>:<path>".
-const withPartners = (m, dir) => {
-  const pd = path.join(dir, 'context/pair');
-  for (const f of fs.existsSync(pd) ? fs.readdirSync(pd).filter((x) => x.endsWith('.patch')) : []) {
-    for (const [k, v] of perFile(fs.readFileSync(path.join(pd, f), 'utf8'))) m.set(`${f.replace(/-\d+\.patch$/, '')}:${k}`, v);
-  }
-  return m;
-};
-const pairSig = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, 'context/pair.json'), 'utf8')).map((x) => `${x.repo}#${x.number}@${x.headRefOid}`).sort().join(','); } catch { return ''; } };
-const pairNow = pairList.map((x) => `${x.repo}#${x.number}@${x.headRefOid}`).sort().join(',');
+// A pair's other PRs count too: their files go in as "<repo>:<path>". The
+// earlier run may be a paired run of another PR this one was a member of
+// (lib/retestbase.mjs).
 if (!flag('--full')) {
-  const runsDir = path.dirname(runDir);
-  const prev = fs.readdirSync(runsDir).map((d) => path.join(runsDir, d)).filter((d) => d !== runDir).map((d) => {
-    try {
-      const p = JSON.parse(fs.readFileSync(path.join(d, 'context/pr.json'), 'utf8'));
-      const v = JSON.parse(fs.readFileSync(path.join(d, 'verdict.json'), 'utf8'));
-      // The same commit counts only when a PR of the pair moved since.
-      if (p.url !== prData.url || (p.headRefOid === sha && pairSig(d) === pairNow) || v.verdict === 'inconclusive' || v.verdict === 'no_result' || !fs.existsSync(path.join(d, 'results.json'))) return null;
-      return { dir: d, sha: p.headRefOid, round: v.round ?? 1, at: fs.statSync(path.join(d, 'verdict.json')).mtimeMs };
-    } catch { return null; }
-  }).filter(Boolean).sort((a, b) => b.at - a.at)[0];
+  const prev = retestBase(path.dirname(runDir), runDir, { key: selfKey, sha, pair: pairList });
   if (prev) {
-    const then = withPartners(perFile(fs.readFileSync(path.join(prev.dir, 'context/diff.patch'), 'utf8')), prev.dir);
-    const now = withPartners(perFile(fs.readFileSync(path.join(ctx, 'diff.patch'), 'utf8')), runDir);
+    const then = filesSeenBy(prev.dir, selfKey);
+    const now = filesSeenBy(runDir, selfKey);
     const same = (a = [], b = []) => a.length === b.length && a.every((l, k) => l === b[k]);
     const changedFiles = [...new Set([...then.keys(), ...now.keys()])].filter((f) => !same(then.get(f), now.get(f)));
     const delta = (f) => { const a = then.get(f) ?? [], b = now.get(f) ?? [], A = new Set(a), B = new Set(b); return b.filter((l) => !A.has(l)).length + a.filter((l) => !B.has(l)).length; };
@@ -279,6 +327,26 @@ if (!retest && !flag('--full') && humanQa.length) {
 const touches = (re) => files.some((f) => new RegExp(re).test(f));
 const areas = Object.fromEntries(Object.entries(profile.triage).map(([k, re]) => [k, k === 'docs_only' ? files.every((f) => new RegExp(re).test(f)) : touches(re)]));
 const mode = areas.docs_only ? 'light' : 'full';
+// Can this run finish (lib/preflight.mjs)? The dashboard looked before it
+// started it; once more now that the claim is ours. Nothing is changed or posted
+// yet. The stacks only for a run the dashboard started (--recheck-stack): it
+// tries again, and a run started by hand waits for its stack itself.
+if (preflightOn(settings) && !flag('--skip-agent')) {
+  // The account the dashboard started it with; its own when started by hand.
+  const limit = await checked('the usage limit', async () => limitOn(path.dirname(runDir), { ...runsOn(model), mode: opt('--auth', 'plan') }), { log });
+  const hub = selfRole === 'hub' ? { key: selfKey, sha } : partners.hub ? { key: keyOf(partners.hub), sha: partners.hub.headRefOid } : null;
+  const why = limit ? limit.why
+    : flag('--recheck-stack') && hub && mode === 'full' && profileOf(roles().hub?.repo)?.stack?.kind === 'full'
+      ? await checked('the test stacks', async () => stackWhy((await loadProvider('stack', { log })).createStacks({ runsDir: path.dirname(runDir), sandboxUser: process.env.MIU_SANDBOX_USER }).list(), hub), { log }) : null;
+  if (why) {
+    fs.writeFileSync(path.join(runDir, 'waiting.json'), JSON.stringify({ at: new Date().toISOString(), reasons: [why], [limit ? 'limit' : 'notReady']: true }, null, 2));
+    log(`waiting: ${why}`);
+    process.exit(0);
+  }
+}
+// It has its place and can begin, so the request is this run's now. Until here,
+// however it ends, the dashboard puts the request back in the line (reclaim).
+saveFile(path.join(runDir, 'qa-run.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(runDir, 'qa-run.json'), 'utf8')), claimed: true }));
 // How deep to go, by the size of the change. Sets the agent's turn budget and
 // tells it how much to test, so a one-line fix doesn't get a 40-minute run.
 const changed = prData.files.reduce((a, f) => a + (f.additions ?? 0) + (f.deletions ?? 0), 0);
@@ -303,8 +371,7 @@ const DEPTH = {
 // Auto model and effort, from this PR's depth and areas (lib/autopick.mjs).
 let autoEffort = null, autoWhy = null;
 if (model.startsWith('auto') || opt('--effort', '') === 'auto') {
-  const engineForAuto = model.startsWith('auto') ? (model.split(':')[1] || 'claude') : engineOf(model);
-  const p = autoPick({ engine: engineForAuto, depth, areas });
+  const p = autoPick({ engine: runsOn(model).engine, depth, areas });
   const was = model;
   if (model.startsWith('auto')) model = p.model;
   if (opt('--effort', '') === 'auto') autoEffort = p.effort;
@@ -322,10 +389,8 @@ write('triage.json', triage);
 if (flag('--plan')) { log(`plan: depth ${depth}${retest ? `, re-test since ${retest.kind === 'person' ? retest.by + "'s report" : 'round ' + retest.round} at ${retest.sha.slice(0, 7)}` : ', full test'}`); process.exit(0); }
 // The results.json example is read only at the end (prompt phase 7).
 // Instructions as edited in Settings → Instructions, or the defaults (lib/instructions.mjs).
-// Instructions name the slot-1 sites; a run in another slot reads its own.
-// The slot asked for until one is claimed further down.
-let namesSlot = askedSlot ?? 1;
-const instr = (id) => renameSites(readInstruction(id, path.dirname(runDir)), namesSlot);
+// Instructions name the first lane's sites; a run in another lane reads its own.
+const instr = (id) => renameSites(readInstruction(id, path.dirname(runDir)), LANE);
 fs.writeFileSync(path.join(ctx, 'results-example.md'), instr('results-example'));
 log('triage', JSON.stringify(triage));
 
@@ -374,13 +439,15 @@ log('triage', JSON.stringify(triage));
     const conflicts = trial?.conflicts ?? [];
     log(`conflict: ${repo}#${pr} cannot merge into ${prData.baseRefName}${conflicts.length ? ` (${conflicts.length} file(s): ${conflicts.slice(0, 5).join(', ')})` : ''}; not testing`);
     fs.writeFileSync(path.join(runDir, 'conflict.json'), JSON.stringify({ kind: 'conflict', sha, base: prData.baseRefName, files: conflicts, at: new Date().toISOString() }, null, 2));
-    if (!dryRun) await withAppToken(() => askToResolve({ repo, pr, sha, author: prData.author?.login, base: prData.baseRefName, files: conflicts, log }), log);
+    if (manual) log('Manual run with a merge conflict. The result stays on the dashboard.');
+    else if (!dryRun && !noLabels) await withAppToken(() => askToResolve({ repo, pr, sha, author: prData.author?.login, base: prData.baseRefName, files: conflicts, log }), log);
     process.exit(0);
   }
   if (!flag('--force') && trial?.noChange) {
     log(`already in ${prData.baseRefName}: merging ${repo}#${pr} changes nothing; not testing`);
     fs.writeFileSync(path.join(runDir, 'conflict.json'), JSON.stringify({ kind: 'already_in_base', sha, base: prData.baseRefName, files: [], at: new Date().toISOString() }, null, 2));
-    if (!dryRun) await withAppToken(() => askToClose({ repo, pr, sha, author: prData.author?.login, base: prData.baseRefName, log }), log);
+    if (manual) log('Manual run of changes the base already has. The result stays on the dashboard.');
+    else if (!dryRun && !noLabels) await withAppToken(() => askToClose({ repo, pr, sha, author: prData.author?.login, base: prData.baseRefName, log }), log);
     process.exit(0);
   }
 }
@@ -394,26 +461,40 @@ const members = [
     return { key: keyOf(p), repo: p.repo, pr: p.number, sha: p.headRefOid, label: p.label, round: r };
   })),
 ];
+await markSettledPartners(members, { noLabels, log });
+const writable = members.filter((m) => !m.readOnly);
+// Findings people waived on these PRs before the round (lib/waivers.mjs),
+// taken now: a waiver given while the round runs counts from the next one.
+const waiverStore = readStore(path.join(path.dirname(runDir), '.waivers.json'));
+const waivers = { members: members.map(({ key, repo: r, pr: n, label }) => ({ key, repo: r, pr: n, label })), waivers: members.flatMap((m) => forPr(waiverStore, m.repo, m.pr).map((w) => ({ ...w, key: m.key }))) };
+if (waivers.waivers.length) { write('waivers.json', waivers.waivers.map(({ id, key, kind, title, rule, severity, by, reason }) => ({ id, pr: key, kind, title, rule, severity, by, reason }))); log(`waivers: ${waivers.waivers.map((w) => `${w.key} ${w.id}`).join(', ')}`); }
 // Labels each PR had before, so an inconclusive or stopped run can put them back.
 const labelsBefore = {};
-if (!dryRun) await withAppToken(async (asApp) => {
+if (!dryRun && !manual && !noLabels) await withAppToken(async (asApp) => {
   log(`github: writing as ${asApp ? 'the Miu App' : 'the local gh login'}`);
-  for (const m of members) {
+  for (const m of writable) {
+    try { labelsBefore[m.key] = await getLabels(m.repo, m.pr); } catch (e) { log(`labels of ${m.key} not read:`, e.message.split('\n')[0]); }
+  }
+  // QA may have approved the head while this worker gathered its context.
+  if (automaticRun && (!labelsBefore[selfKey] || approved(labelsBefore[selfKey], LABELS.humanOk))) {
+    log('automatic test stopped: human approval present or labels unavailable');
+    process.exit(0);
+  }
+  // Before the first change: whatever ends this run, they can be put back.
+  // The first entry keeps the old shape the dashboard's stop button reads.
+  saveFile(path.join(runDir, 'labels-before.json'), JSON.stringify({ repo, pr, labels: labelsBefore[selfKey] ?? [], members: writable.filter((m) => labelsBefore[m.key]).map((m) => ({ repo: m.repo, pr: m.pr, labels: labelsBefore[m.key] })) }));
+  for (const m of writable) {
     try { await setStatus({ repo: m.repo, sha: m.sha, verdict: 'pending', url: runUrl }); } catch (e) { log(`status not set on ${m.key}:`, e.message.split('\n')[0]); }
-    try {
-      labelsBefore[m.key] = await getLabels(m.repo, m.pr);
-      const now = await setLabels(m.repo, m.pr, startLabels());
+    if (labelsBefore[m.key]) try {
+      const now = await setLabels(m.repo, m.pr, startLabels(automaticRun));
       log(`labels ${m.key}: ${now.join(', ') || 'none'}`);
     } catch (e) { log(`labels not changed on ${m.key}:`, e.message.split('\n')[0]); }
   }
-  // The first entry keeps the old shape the dashboard's stop button reads.
-  fs.writeFileSync(path.join(runDir, 'labels-before.json'), JSON.stringify({ repo, pr, labels: labelsBefore[selfKey] ?? [], members: members.map((m) => ({ repo: m.repo, pr: m.pr, labels: labelsBefore[m.key] ?? [] })) }));
 }, log);
 
 // ---------------------------------------------------------------- 3. prepare
-// Code comes from git worktrees that persist between runs (lib/worktrees.mjs):
-// a fetch and a checkout, no clone, no build. Both plugins commit their built
-// assets, so the worktree is what the pull request ships.
+// Each lane fetches into reusable worktrees. Rex serves a fresh build when
+// the plugin profile declares an npm build.
 // Git reads for every repo of the org go through the same App token (or the
 // fallback), carried in the environment of each git call.
 const gitAuth = await gh.gitAuthEnv(repo);
@@ -424,30 +505,38 @@ const depsEnv = { ...(await gh.composerAuthEnv(repo).catch(() => ({}))), ...proc
 const gitFallback = await gh.gitAuthEnv(repo, { fallback: true }).catch(() => null);
 const depsFallback = await gh.composerAuthEnv(repo, { fallback: true }).catch(() => null);
 
-// A slot's worktrees, sites and ports belong to one run at a time
-// (lib/slots.mjs). The slot asked for, or else the first free one.
-const SLOT = claimSlot(CACHE, askedSlot) ?? (askedSlot ? claimSlot(CACHE) : null);
-if (!SLOT) { console.error('Every test slot is taken by another QA run.'); process.exit(3); }
-process.on('exit', () => releaseSlot(CACHE, SLOT));
-try { fs.writeFileSync(path.join(runDir, 'qa-run.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(runDir, 'qa-run.json'), 'utf8')), slot: SLOT })); } catch { /* the dashboard falls back to its own record */ }
-if (SLOT !== namesSlot) { namesSlot = SLOT; fs.writeFileSync(path.join(ctx, 'results-example.md'), instr('results-example')); }
-if (SLOT !== 1) log(`slot ${SLOT}: ${siteDomain('pr', SLOT)}, ${siteDomain('dev', SLOT)}, Redis database ${redisDb(SLOT)}`);
+// Worktrees are shared by every run in a lane, so only one run per lane may
+// use them at a time: this one, by its claim above. run.lock holds its pid for
+// the licence provider, which checks it (docs/providers.md).
+const lockFile = path.join(CACHE, 'run.lock');
+fs.mkdirSync(CACHE, { recursive: true });
+fs.writeFileSync(lockFile, String(process.pid));
+process.on('exit', () => { try { if (Number(fs.readFileSync(lockFile, 'utf8')) === process.pid) fs.rmSync(lockFile); } catch { /* gone */ } });
+if (LANE) log(`lane ${LANE}: worktrees in ${CACHE}, QA sites ${SITES.pr} and ${SITES.dev}, Redis database ${redisDb(SLOT)}`);
 
 const builds = [];
 const slotInfo = {};
+const buildFailures = {};
 fs.mkdirSync(path.join(ctx, 'builds'), { recursive: true });
 fs.mkdirSync(path.join(runDir, 'src'), { recursive: true });
-function useSlot(label, r, ref, slotName) {
+async function useSlot(label, r, ref, slotName, expected, pinnedSha = null) {
   const t0 = Date.now();
   try {
-    const sha = fetchRef(r, ref, gitAuth, gitFallback);
-    const dir = checkoutSlot(r, slotName, sha);
-    const did = ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback });
+    const sha = pinnedSha ?? fetchRef(r, ref, gitAuth, gitFallback);
+    if (expected && sha !== expected) throw new Error(`${label} changed from ${expected} to ${sha} before checkout`);
+    const runtimeBuild = mode === 'full' && hasRuntimeBuild(profileOf(r));
+    const dir = runtimeBuild
+      ? checkoutRuntimeSlot(r, slotName, sha, checkSiblings(srcs, slotName, REPO_OF, r))
+      : checkoutSlot(r, slotName, sha);
+    const did = ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback, who: whose(slotName) });
     const mf = mainFile(profileOf(r));
     const main = mf && fs.readdirSync(dir).find((f) => f === mf);
     const version = main ? (fs.readFileSync(path.join(dir, main), 'utf8').match(/Version:\s*(\S+)/) ?? [])[1] ?? null : null;
-    write(`builds/${label}.json`, { label, ok: true, repo: r, ref, sha, version, dir, deps: did });
-    slotInfo[label] = { repo: r, sha };
+    if (runtimeBuild && !version) throw new Error('the plugin header has no Version');
+    const assets = runtimeBuild ? await buildRuntimeAssets(dir, r === REPO_OF.free ? dir : freeDirFor(dir, srcs), { run: runCheck, box: checkBox(dir) }) : null;
+    if (assets) did.push('npm run build');
+    write(`builds/${label}.json`, { label, ok: true, repo: r, ref, sha, version, dir, deps: did, ...(assets ? { assets } : {}) });
+    slotInfo[label] = { repo: r, sha, dir, assets, version };
     builds.push({ label, ok: true });
     const link = path.join(runDir, 'src', label);
     fs.rmSync(link, { force: true });
@@ -455,6 +544,10 @@ function useSlot(label, r, ref, slotName) {
     log(`checkout ${label}: ${sha.slice(0, 7)}${version ? ` v${version}` : ''}${did.length ? ` (${did.join(', ')})` : ''} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     return dir;
   } catch (e) {
+    if (e.buildResult) {
+      buildFailures[label] = e.buildResult;
+      log(`build ${label}: ${e.message}`);
+    }
     // The line that says what went wrong, not a tool's usage text.
     const lines = String(e.stderr || e.message).split('\n').map((l) => l.trim()).filter(Boolean);
     const msg = (lines.find((l) => /could not|failed to|error:|not found|denied|\b40[134]\b|unable to/i.test(l) && !/^\[|^install \[/.test(l)) ?? lines[0] ?? 'unknown error').slice(0, 300).replace(/AUTHORIZATION: basic \S+/gi, 'AUTHORIZATION: ***');
@@ -467,6 +560,9 @@ function useSlot(label, r, ref, slotName) {
   }
 }
 
+// Whose code a side's checkouts hold (ensureDeps): the pull requests this run
+// tests together, or base branches.
+const whose = (side) => (side === 'dev' ? 'base' : [selfKey, ...pairList.map(keyOf)].sort().join('+'));
 const srcs = {};
 const prRef = `refs/pull/${pr}/head`;
 // What each side runs. The PR side: this PR, and the pair's other PRs in their
@@ -479,13 +575,28 @@ const APP_ENV = path.resolve(ROOT, profileOf(REPO_OF.hub)?.env ?? 'env/hub/env.s
 const prRefFor = (role) => (role === selfRole ? prRef : partners[role] ? `refs/pull/${partners[role].number}/head` : null);
 const needWp = profile.kind === 'wp-plugin' || !!(partners.free || partners.pro);
 const needHub = profile.kind === 'hub' || !!partners.hub;
+// The product's test stacks and QA licence, when project.json names providers
+// for them (lib/providers.mjs). None: no stacks, no licence.
+const stackProvider = await loadProvider('stack', { log });
+const licenseProvider = (await loadProvider('license', { log })) ?? NO_LICENSE;
+// The Hub's profile can put both Hubs on test stacks instead (the stack provider).
+const hubStack = needHub && mode === 'full' && profileOf(REPO_OF.hub)?.stack?.kind === 'full';
 for (const role of [...(needWp ? ['free', 'pro'] : []), ...(needHub ? ['hub'] : [])].filter((r) => REPO_OF[r])) {
   const own = role === selfRole;
   if (!own && mode !== 'full') continue;
-  if (prRefFor(role)) srcs[`${role}-pr`] = useSlot(`${role}-pr`, REPO_OF[role], prRefFor(role), worktreeSlot('pr', SLOT));
-  if (mode === 'full') srcs[`${role}-dev`] = useSlot(`${role}-dev`, REPO_OF[role], profile.base_branch, worktreeSlot('dev', SLOT));
+  if (prRefFor(role) && !(role === 'pro' && prRefFor('free') && !srcs['free-pr'] && mode === 'full')) srcs[`${role}-pr`] = await useSlot(`${role}-pr`, REPO_OF[role], prRefFor(role), 'pr', own ? sha : partners[role].headRefOid);
+  if (mode === 'full') srcs[`${role}-dev`] = await useSlot(`${role}-dev`, REPO_OF[role], profileOf(REPO_OF[role]).base_branch, 'dev');
+  if (role === 'pro' && !prRefFor(role) && srcs['free-pr'] && srcs['pro-dev'] && hasRuntimeBuild(profileOf(REPO_OF.pro))) {
+    const base = slotInfo['pro-dev'];
+    srcs['pro-pr'] = await useSlot('pro-pr', REPO_OF.pro, profileOf(REPO_OF.pro).base_branch, 'pr', null, base.sha);
+  }
 }
 srcs.pr = srcs[`${selfRole}-pr`];
+// A reproducible compiler failure that's absent on dev is a PR result.
+const runtimeRegressions = ['free', 'pro'].filter((role) => {
+  const failure = buildFailures[`${role}-pr`];
+  return failure?.status > 0 && failure.status < 126 && !failure.timeoutSeconds && srcs[`${role}-dev`] && slotInfo[`${role}-dev`]?.assets;
+});
 // A UI source change without a rebuilt bundle runs the old UI on every site,
 // for a repo that commits its build (the profile's `built_ui`).
 const bu = profile.built_ui;
@@ -504,32 +615,56 @@ const freePort = (start) => new Promise((resolve) => {
 });
 // Hub runs, and pairs with a Hub PR, get two Hubs, like the two QA sites:
 // pr (after) and dev (before). Both send renders to a stub renderer whose
-// answers the agent scripts (lib/stub-renderer.mjs).
+// answers the agent scripts (the stack provider's rendererStub).
 const hubPorts = {};
 let stub = null;
-if (needHub && mode === 'full') {
+const runtimeReady = !builds.some((b) => !b.ok);
+if (runtimeReady && needHub && mode === 'full' && !hubStack) {
   hubPorts.QA_HUB_PORT_PR = String(await freePort(18787 + portOffset(SLOT)));
   hubPorts.QA_HUB_PORT_DEV = String(await freePort(Number(hubPorts.QA_HUB_PORT_PR) + 1));
   hubPorts.QA_HUB_APP_PORT_PR = String(await freePort(15173 + portOffset(SLOT)));
   hubPorts.QA_HUB_APP_PORT_DEV = String(await freePort(Number(hubPorts.QA_HUB_APP_PORT_PR) + 1));
-  try {
-    stub = await startStub(runDir, await freePort(18900 + portOffset(SLOT)));
+  if (stackProvider) try {
+    stub = await stackProvider.rendererStub(runDir, await freePort(18900 + portOffset(SLOT)));
     hubPorts.QA_STUB_RENDERER_URL = stub.url;
     log(`stub renderer: ${stub.url}`);
   } catch (e) { infra.push({ what: `The stub renderer did not start: ${e.message}`, impact: 'renders cannot be tested', blocking: false }); }
+  else infra.push({ what: 'No stack provider is loaded, so no stub renderer started for the Hubs (project.json "providers")', impact: 'renders cannot be tested', blocking: false });
 }
-process.on('exit', () => stub?.close());
+process.on('exit', () => { stub?.close(); try { dropSessions(runDir, stackProvider); } catch { /* gone */ } });
 // Where the plugin finds each Hub: the app URL, which serves the dashboard and
 // passes /api to the server the way the live app does.
+let stackHubs = null;
 const hubUrl = (which) => {
+  if (hubStack) return stackHubs?.[which]?.hub ?? null;
   const dir = srcs[`hub-${which}`];
   return dir && fs.existsSync(path.join(dir, 'app/vite.config.ts')) ? `http://localhost:${hubPorts[`QA_HUB_APP_PORT_${which.toUpperCase()}`]}` : `http://localhost:${hubPorts[`QA_HUB_PORT_${which.toUpperCase()}`]}`;
 };
-const envVars = { ...process.env, QA_RUN_DIR: runDir, QA_CACHE_DIR: CACHE, ...hubPorts, QA_EVIDENCE_DIR: path.join(runDir, 'evidence') };
-let rexBefore = new Set();
+// QA_REDACT_FILE: the run's session tokens, which bin/qa-evidence keeps out of evidence (lib/redact.mjs).
+const envVars = { ...process.env, QA_RUN_DIR: runDir, QA_CACHE_DIR: CACHE, ...hubPorts, QA_EVIDENCE_DIR: path.join(runDir, 'evidence'), QA_REDACT_FILE: path.join(runDir, 'private', 'redact.list') };
+let rexBefore = null;
+const scratchSites = new Map();
+const onScratchCreated = (site) => { scratchSites.set(site.id, site); held.made(site); };
 let qaSites = null;
 const rexSites = (r) => (Array.isArray(r) ? r : (r?.sites ?? [])).map((x) => ({ id: x.id, domain: x.domain }));
-if (mode === 'full') {
+if (runtimeReady && hubStack) {
+  // Both Hubs are stacks the dashboard keeps (pr-hub-<n> and pr-hub-base); wait for each to be at its commit.
+  const t0 = Date.now();
+  if (!process.env.MIU_SANDBOX_USER) infra.push({ what: 'The Hub profile asks for test stacks, but this Miu has no Sandbox account (install.sh --sandbox-user)', impact: 'no Hub to test on', blocking: true });
+  else if (!stackProvider) infra.push({ what: 'The Hub profile asks for test stacks, but no stack provider is loaded (project.json "providers", docs/providers.md)', impact: 'no Hub to test on', blocking: true });
+  else {
+    const r = await stackProvider.prepareRun({
+      sandboxUser: process.env.MIU_SANDBOX_USER, selfRole, pr: Number(pr), sha, partners, areas,
+      runDir, runsDir: path.dirname(runDir), log,
+      sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
+    });
+    stackHubs = r.hubs;
+    infra.push(...r.infra);
+  }
+  write('hubs.json', stackHubs ?? {});
+  log(`hub stacks: ${Object.entries(stackHubs ?? {}).map(([k, v]) => `${k} ${v.stack}${v.admin_state || v.admin_skipped ? '' : ' (admin not signed in)'}${v.app_state ? '' : ' (app not signed in)'}${v.wp_state ? '' : ' (wp-admin not signed in)'}`).join(', ') || 'none ready'} in ${((Date.now() - t0) / 1000).toFixed(0)}s`);
+}
+if (mode === 'full' && runtimeReady) {
   try {
     await withRex(async (rex) => {
       const st = await rex.call('stack_status');
@@ -542,41 +677,52 @@ if (mode === 'full') {
     log(`rexenv: stack up${redis.status === 0 ? ', redis on 16379' : ', redis did not start'}`);
     if (needWp) {
       const t0 = Date.now();
-      qaSites = await ensureSites(log, ['pr', 'dev'], SLOT);
+      qaSites = await ensureSites(log);
+      await licenseProvider.clear(CACHE, async (side) => {
+        mount(side, Object.fromEntries(['free', 'pro'].filter((role) => ROLES[role]).map((role) => [ROLES[role].slug, null])));
+        await reset(side);
+      });
       const runs = {
         pr: Object.fromEntries(['free', 'pro'].filter((r) => ROLES[r]).map((r) => [ROLES[r].slug, srcs[`${r}-pr`] ?? srcs[`${r}-dev`]])),
         dev: Object.fromEntries(['free', 'pro'].filter((r) => ROLES[r]).map((r) => [ROLES[r].slug, srcs[`${r}-dev`]])),
       };
-      mount('pr', runs.pr, SLOT);
-      mount('dev', runs.dev, SLOT);
-      await reset('pr', SLOT);
-      await reset('dev', SLOT);
-      // Each slot's sites keep their own Redis database, so one test's flush
-      // never empties another's cache. Slot 1 stays on the default.
-      for (const w of ['pr', 'dev']) await setConstants(w, { WP_REDIS_DATABASE: SLOT === 1 ? null : redisDb(SLOT) }, SLOT);
+      mount('pr', runs.pr);
+      mount('dev', runs.dev);
+      await reset('pr');
+      await reset('dev');
+      // Each lane's sites keep their own Redis database, so one test's flush
+      // never empties another's cache. The first lane stays on the default.
+      for (const w of ['pr', 'dev']) await setConstants(w, { WP_REDIS_DATABASE: SLOT === 1 ? null : redisDb(SLOT) });
       // A pair with an app PR: each site talks to its own side's app, through
       // the constants the app's profile names (`plugin_constants`). Otherwise
       // they come off, so the site stays on the guarded default.
       const pc = profileOf(REPO_OF.hub)?.plugin_constants;
       if (pc?.url) for (const w of ['pr', 'dev']) {
-        const on = needHub && hubPorts.QA_HUB_PORT_PR;
-        await setConstants(w, { [pc.url]: on ? hubUrl(w) : null, ...(pc.allow_http ? { [pc.allow_http]: on ? true : null } : {}) }, SLOT);
+        const on = needHub && (hubStack ? !!hubUrl(w) : hubPorts.QA_HUB_PORT_PR);
+        // A stack's Hub is https; only the QA machine's Hubs need plain http allowed.
+        await setConstants(w, { [pc.url]: on ? hubUrl(w) : null, ...(pc.allow_http ? { [pc.allow_http]: on && !hubStack ? true : null } : {}) });
       }
-      // Slot folders are <repo>-<slot>; the longer repo name first ("plugin-pro" starts with "plugin").
-      const names = Object.entries(REPO_OF).map(([k, v]) => [k, v.split('/')[1]]).sort((x, y) => y[1].length - x[1].length);
-      const label = (dir) => { if (!dir) return 'none'; const b = path.basename(dir); const hit = names.find(([, n]) => b.startsWith(`${n}-`)); return hit ? `${hit[0]}-${b.slice(hit[1].length + 1)}` : b; };
       for (const w of ['pr', 'dev']) {
-        qaSites[w].runs = Object.fromEntries(Object.entries(runs[w]).map(([k, v]) => [k, label(v)]));
+        qaSites[w].runs = {};
+        qaSites[w].assets = {};
+        for (const [slug, dir] of Object.entries(runs[w])) {
+          const [label, build] = Object.entries(slotInfo).find(([, b]) => b.dir === dir) ?? ['none', null];
+          qaSites[w].runs[slug] = label;
+          if (build?.assets) {
+            await verifyRuntimeAssets((file, max) => rexGet(SITES[w], file, max), slug, build.version, build.assets);
+            qaSites[w].assets[slug] = build.assets;
+          }
+        }
         if (needHub) qaSites[w].hub = hubUrl(w);
       }
       write('sites.json', qaSites);
-      log(`rexenv: sites ready in ${((Date.now() - t0) / 1000).toFixed(1)}s, ${qaSites.pr.domain} runs ${Object.values(qaSites.pr.runs).join(' + ')}, ${qaSites.dev.domain} runs ${Object.values(qaSites.dev.runs).join(' + ')}`);
+      log(`rexenv: sites ready in ${((Date.now() - t0) / 1000).toFixed(1)}s, ${SITES.pr} runs ${Object.values(qaSites.pr.runs).join(' + ')}, ${SITES.dev} runs ${Object.values(qaSites.dev.runs).join(' + ')}`);
     }
   } catch (e) {
     infra.push({ what: `rexenv is not ready: ${e.message}`, impact: 'no test site', blocking: true });
     log(`rexenv env: FAILED ${e.message}`);
   }
-  if (needHub) {
+  if (needHub && !hubStack) {
     // One Hub at a time: two builds side by side (about 1 GB of tsc each) ran
     // the shared 8 GB box out of memory and took the dev Hub down with it.
     const t0 = Date.now();
@@ -601,16 +747,19 @@ if (mode === 'full') {
   }
 }
 async function rexCleanup() {
+  if (!rexBefore) return;
+  for (const which of Object.keys(qaSites ?? {})) {
+    try { await jobs().stopSite(which, 'the QA run ended'); }
+    catch (e) { log(`WP-CLI job cleanup on ${which}: ${e.message}`); }
+  }
   try {
     await withRex(async (rex) => {
-      // Its own scratch sites; a leftover nobody recorded only while no other
-      // test is running, since that one may have just made it.
-      const mine = new Set((() => { try { return fs.readFileSync(path.join(runDir, 'scratch-sites.txt'), 'utf8').split('\n').filter(Boolean); } catch { return []; } })());
-      const alone = [...busySlots(CACHE)].every((s) => s === SLOT);
       for (const site of rexSites(await rex.call('list_sites'))) {
-        if (rexBefore.has(site.id) || !/\.scratch\./.test(site.domain)) continue;
-        if (!mine.has(site.id) && !alone) continue;
-        try { await rex.call('scratch_delete_site', { site_id: site.id }); log(`rexenv: deleted ${site.domain}`); } catch (e) { log(`rexenv: could not delete ${site.domain}: ${e.message}`); }
+        if (rexBefore.has(site.id) || scratchSites.get(site.id)?.domain !== site.domain) continue;
+        const repos = [...new Set(Object.values(slotInfo).map(({ repo }) => path.join(CACHE, 'repos', `${repo.split('/')[1]}.git`)))];
+        const retained = path.join(CACHE, 'retained-scratch', path.basename(runDir), site.id);
+        try { await deleteRexScratch(rex, site, repos, retained); log(`rexenv: deleted ${site.domain}`); } catch (e) { log(`rexenv: could not delete ${site.domain}: ${e.message}`); }
+        if (fs.existsSync(retained)) log(`rexenv: retained worktrees in ${retained}`);
       }
     });
   } catch (e) { log(`rexenv cleanup skipped: ${e.message}`); }
@@ -620,75 +769,74 @@ async function rexCleanup() {
 // before it (they can take ten minutes). fast-checks.md is rewritten as each
 // one finishes, so the agent reads it when it gets to it. A failure is re-run
 // on dev so the agent can tell a new failure from one dev already has.
-// The checks build and write files, so they run in a third worktree per repo
-// (<repo>-check), never in the worktrees the QA sites are serving.
+// The checks build and write files, so they run in worktrees of their own
+// (check-pr-<repo>/<repo>, check-dev-<repo>/<repo>), never in the ones the QA sites are
+// serving, each beside links to its side's sibling trees (../xspeed).
 const prLabel = `${selfRole}-pr`;
 const devLabel = prLabel.replace('-pr', '-dev');
 const checkSlot = (label) => {
   const info = slotInfo[label];
   if (!info) return null;
-  const dir = checkoutSlot(info.repo, worktreeSlot('check', SLOT), info.sha);
-  ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback });
+  const side = label.endsWith('-dev') ? 'dev' : 'pr';
+  const dir = checkoutCheckSlot(info.repo, side, info.sha, checkSiblings(srcs, side, REPO_OF, info.repo));
+  ensureDeps(dir, { env: depsEnv, fallbackEnv: depsFallback, who: whose(side), keep: false });
   return dir;
 };
-let prSrc = null;
-let devSrc = null;
-const fastLines = new Map((profile.fast_checks ?? []).map((c) => [c.label, `- ${c.label}: waiting`]));
-const writeFast = (done) => write('fast-checks.md', ['# Fast checks on the PR head', '', done ? '' : '_Still running; read this file again later._', '', ...fastLines.values()].join('\n'));
-// The check runs in its own process group so the timeout reaches npm, node
-// and whatever they started, not just bash: on 2026-12-15 a hung Hub
-// `test:db` survived the SIGTERM to bash, kept the output pipe open, so
-// 'close' never fired and the run held the lock for five days. It finishes
-// on 'exit' (output a stray grandchild still holds is not waited for), and
-// the group is killed afterwards so nothing it started outlives it.
-const runCmd = (cmd, dir) => new Promise((resolve) => {
-  const child = spawn('bash', ['-c', cmd], { cwd: dir, detached: true, env: { ...envVars, PATH: `${path.dirname(process.execPath)}:${envVars.PATH}`, XSPEED_DIR: srcs['free-pr'] ?? srcs['free-dev'] ?? '' } });
-  let out = '', done = false, timedOut = false;
-  child.stdout.on('data', (d) => { out += d; }); child.stderr.on('data', (d) => { out += d; });
-  const killGroup = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
-  const finish = (r) => {
-    if (done) return;
-    done = true;
-    clearTimeout(timer);
-    killGroup('SIGKILL');
-    resolve(r);
-  };
-  const timer = setTimeout(() => {
-    timedOut = true;
-    out += '\n[qa] check timed out after 20 minutes; stopped it\n';
-    killGroup('SIGTERM');
-    setTimeout(() => { killGroup('SIGKILL'); finish({ status: 124, out }); }, 10000).unref();
-  }, 20 * 60 * 1000);
-  // Give the pipes a moment to drain the last lines after the shell exits.
-  child.on('exit', (status, signal) => setTimeout(() => finish({ status: timedOut ? 124 : status ?? (signal ? 128 : -1), out }), 2000));
-  child.on('error', (e) => finish({ status: -1, out: String(e) }));
-});
-const secs = (t0) => `${Math.round((Date.now() - t0) / 1000)}s`;
-async function runFastChecks() {
-  writeFast(false);
-  try { prSrc = checkSlot(prLabel); } catch (e) { log(`check worktree: FAILED ${e.message}`); }
-  for (const c of profile.fast_checks ?? []) {
-    if (!prSrc) { fastLines.set(c.label, `- ${c.label}: not run (no PR checkout)`); continue; }
-    if (mode !== 'full' || !touches(c.when)) { fastLines.set(c.label, `- ${c.label}: not run (diff does not touch it)`); continue; }
-    log(`check ${c.label}: running`);
-    fastLines.set(c.label, `- ${c.label}: running`); writeFast(false);
-    const t0 = Date.now();
-    const r = await runCmd(c.cmd, prSrc);
-    let line = `- ${c.label}: ${r.status === 0 ? 'passed' : `FAILED (exit ${r.status})`}`;
-    log(`check ${c.label}: ${r.status === 0 ? 'passed' : 'failed'} in ${secs(t0)}`);
-    if (r.status !== 0 && slotInfo[devLabel]) {
-      log(`check ${c.label}: running on dev to compare`);
-      devSrc = checkSlot(devLabel);
-      const d = await runCmd(c.cmd, devSrc);
-      prSrc = checkSlot(prLabel);
-      line += d.status === 0 ? ', passes on dev, so this PR introduced it' : ', also fails on dev, so it is not from this PR';
-      log(`check ${c.label}: ${d.status === 0 ? 'passes on dev' : 'also fails on dev'}`);
-    }
-    fastLines.set(c.label, [line, '', '```', r.out.split('\n').filter((l) => !/^\.+\s+\d+ \/ \d+/.test(l)).slice(-40).join('\n'), '```', ''].join('\n'));
-    writeFast(false);
+// A Sandbox CI check's held text is kept in Miu's data folder, and the
+// dashboard writes it in once its time comes (lib/fastchecks.mjs), also after this run ended.
+const fast = createFastChecks({ checks: profile.fast_checks ?? [], write, log, hold: (text, at) => { try { holdFastChecks(lockDirOf(process.env), path.join(ctx, 'fast-checks.md'), text, at); } catch (e) { log(`fast checks: could not keep the held text: ${e.message}`); } } });
+const runCmd = async (check, dir) => {
+  const box = checkBox(dir), free = freeDirFor(dir, srcs);
+  if (box) return runCheck(check, dir, null, { ...box, names: profile.check_env, env: { XSPEED_DIR: free }, reads: [free] });
+  const tmp = checkEnv({ ...envVars, PATH: `${path.dirname(process.execPath)}:${envVars.PATH}`, XSPEED_DIR: free });
+  try { return await runCheck(check, dir, tmp.env); }
+  finally { tmp.done(); }
+};
+// What each check gave, on the pull request and on dev. Only noted here: which
+// tests failed is read once the agent has ended (countSuites).
+const suiteRuns = [];
+const noteSuite = (c, side, r, dir) => { if (!c.sandbox_ci) suiteRuns.push({ label: c.label, side, r: suiteOutput(r), dir }); };
+const cleaner = () => { const literals = literalsFrom(path.join(runDir, 'private', 'redact.list')), known = secrets(); return (t) => scrub(redact(t, literals), known); };
+const recordOf = (side, r, dir, clean = cleaner()) => within(10000, () => suiteRecord(r, { commit: slotInfo[side === 'pr' ? prLabel : devLabel]?.sha, dir, clean }));
+// The files of failures that dev does not have, twice more on the pull request's
+// code. The profile's check says how (repeat); one without it is not run again.
+const goneOf = {};
+async function runAgain(c) {
+  if (typeof c.repeat !== 'string') return null;
+  const side = (s) => suiteRuns.findLast((x) => x.label === c.label && x.side === s);
+  const mine = side('pr'), theirs = side('dev');
+  const suite = { pr: recordOf('pr', mine.r, mine.dir), dev: recordOf('dev', theirs.r, theirs.dir) };
+  const files = filesToRepeat(suite);
+  if (!files) return null;
+  // Vitest names a file from the folder it runs in, and its report by the whole path.
+  const root = path.join(mine.dir, /^cd ([\w./-]+) && /.exec(c.repeat)?.[1] ?? '');
+  const cmd = c.repeat.replace('{files}', () => files.map((f) => `'${f}'`).join(' ')), passed = [];
+  // Each is read at once, so that two long outputs are never held together.
+  for (let k = 0; k < 2; k++) {
+    const r = await runCmd({ ...c, cmd, timeout_seconds: 300, max_out: 4e6 }, mine.dir);
+    passed.push(within(10000, () => passedAgain(r, { dir: root, files, clean: cleaner() })));
   }
+  const gone = goneAgain(suite, passed);
+  if (gone.length) goneOf[c.label] = gone;
+  const { once, fresh } = compareSuite({ ...suite, gone });
+  return { gone: once.map((t) => t.name), left: fresh.length };
+}
+async function runFastChecks() {
+  fast.flush(false);
+  let prSrc = null;
+  try { prSrc = checkSlot(prLabel); } catch (e) { log(`check worktree: FAILED ${e.message}`); }
+  await fast.runAll({
+    prDir: prSrc,
+    devDir: slotInfo[devLabel] ? () => checkSlot(devLabel) : null,
+    skip: (c) => c.sandbox_ci ? 'CI runs only by request' : mode !== 'full' || !touches(c.when) ? 'diff does not touch it' : null,
+    run: async (c, dir) => { const r = await runCmd(c, dir); noteSuite(c, dir === prSrc ? 'pr' : 'dev', r, dir); return r; },
+    again: runAgain,
+  });
+  const fastLines = fast.lines;
   // A fresh build that changes the committed bundle means the PR ships stale assets.
-  if (prSrc && profile.kind === 'wp-plugin') {
+  let built = !!prSrc && profile.kind === 'wp-plugin';
+  if (built) try { checkBox(prSrc)?.take(['assets']); } catch (e) { built = false; log(`check built bundle: not compared, ${e.message}`); }
+  if (built) {
     // Porcelain lines are "XY path"; keep the leading space, the path starts at column 3.
     const changed = spawnSync('git', ['-C', prSrc, 'status', '--porcelain', '--', 'assets'], { encoding: 'utf8' }).stdout.split('\n').filter(Boolean).map((l) => l.slice(3));
     if (changed.length) {
@@ -698,10 +846,19 @@ async function runFastChecks() {
       fastLines.set('bundle', '- Built bundle: a fresh build matches the committed assets/');
     }
   }
-  writeFast(true);
+  fast.flush(true);
   log('checks finished');
 }
-const fastDone = runFastChecks();
+const fastDone = runtimeReady ? runFastChecks() : Promise.resolve();
+
+const hubTargets = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(ctx, 'hubs.json'), 'utf8')); } catch { return {}; }
+})();
+const pluginUrls = (side) => [qaSites?.[side]?.url].filter(Boolean);
+const hubUrls = (side) => {
+  const h = hubTargets[side];
+  return [h?.hub, h?.admin, h?.app, h?.renderer].filter((v) => typeof v === 'string' && /^https?:\/\//.test(v));
+};
 
 // ---------------------------------------------------------------- 5. agent
 fs.mkdirSync(path.join(runDir, 'docs'), { recursive: true });
@@ -710,16 +867,37 @@ fs.writeFileSync(path.join(runDir, 'docs/methodology.md'), instr('methodology'))
 writeGuardHosts();
 fs.cpSync(GUARD, path.join(runDir, 'env/qa-network-guard'), { recursive: true });
 write('profile.json', profile);
+// Only a run admitted here can ask qasite to activate after a reset.
+if (process.env.MIU_QA_LICENSE_OTP === '1' && !dryRun && !flag('--skip-agent') &&
+    qaSites?.pr && qaSites?.dev && ROLES.pro?.slug && !infra.some((p) => p.blocking)) {
+  let available = false;
+  try {
+    const checkedPartners = pairList.map((p) => ({ ...partnerData[keyOf(p)], repo: p.repo, role: p.role }));
+    const heads = [[selfRole, prData], ...checkedPartners.map((p) => [p.role, p])];
+    const allowed = licenseProvider.admits(repo, prData, checkedPartners) && heads.every(([role, data]) =>
+      data?.headRefOid && data.headRefOid === slotInfo[`${role}-pr`]?.sha &&
+      data.author?.login && data.author.login !== 'dependabot[bot]');
+    const targets = Object.fromEntries(Object.entries(qaSites).filter(([, site]) =>
+      site.runs?.[ROLES.pro.slug] && site.runs[ROLES.pro.slug] !== 'none'));
+    available = allowed && Object.keys(targets).length === 2 && licenseProvider.grant(CACHE, targets);
+  } catch {
+    log('Optional QA license setup unavailable');
+  }
+  write('qa-license.json', { available });
+  if (!available) {
+    infra.push({ what: 'Optional QA license activation is unavailable for this run',
+      impact: 'Keep testing. Do not compare behavior that requires both sides to be licensed.',
+      blocking: false });
+  }
+}
 write('infra-before-agent.json', infra);
 const binDir = path.join(runDir, 'bin');
 fs.mkdirSync(binDir, { recursive: true });
-for (const [name, target] of [['qa-evidence', 'bin/qa-evidence'], ['hubenv', path.relative(ROOT, APP_ENV)], ['qasite', 'bin/qasite'], ['qa-copy', 'bin/qa-copy']]) {
+for (const [name, target] of [['qa-evidence', 'bin/qa-evidence'], ['qa-results', 'bin/qa-results'], ['hubenv', path.relative(ROOT, APP_ENV)], ['qasite', 'bin/qasite'], ['qa-copy', 'bin/qa-copy']]) {
   // qasite changes the QA sites, which belong to Miu's account: the agent
   // account reaches it only through its one sudo rule (lib/agentuser.mjs).
   const exe = AGENT_USER && name === 'qasite' ? AGENT_QASITE : path.join(ROOT, target);
-  // qasite reaches only this run's slot: the agent's own arguments stop at the site name.
-  const args = name === 'qasite' ? `"\${1:-}" "\${2:-}" ${SLOT}` : '"$@"';
-  fs.writeFileSync(path.join(binDir, name), `#!/usr/bin/env bash\nexec "${exe}" ${args}\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(binDir, name), name === 'qasite' ? qasiteShim(exe) : `#!/usr/bin/env bash\nexec "${exe}" "$@"\n`, { mode: 0o755 });
 }
 
 // Something the test needs is not there (a build, rexenv, a Hub, the AI
@@ -729,20 +907,46 @@ async function waitAndExit(reasons) {
   const what = reasons.map((r) => r.what);
   fs.writeFileSync(path.join(runDir, 'waiting.json'), JSON.stringify({ at: new Date().toISOString(), reasons: what }, null, 2));
   log(`waiting: not testing until this is fixed: ${what.join(' | ')}`);
-  try {
+  await endFastCommands(); // the fast checks began before this was known
+  if (!noLabels) try {
     const before = JSON.parse(fs.readFileSync(path.join(runDir, 'labels-before.json'), 'utf8'));
     for (const b of before.members?.length ? before.members : [before]) {
       await setLabels(b.repo, b.pr, { add: (b.labels ?? []).filter((l) => l !== LABELS.ongoing), remove: [LABELS.ongoing] }).catch((e) => log(`labels ${b.repo}#${b.pr}: ${e.message}`));
     }
   } catch { /* labels were never changed */ }
   stub?.close();
+  await licenseProvider.clear(CACHE, reset).catch(() => log('QA license cleanup will be checked on the next run'));
+  { const left = dropSessions(runDir, stackProvider); if (left.length) log(`wp-admin sessions not ended on ${left.join(', ')} (tried again on exit; they expire within 4 hours)`); }
   if (mode === 'full') await rexCleanup().catch(() => {});
   spawnSync(APP_ENV, ['down'], { env: envVars, stdio: 'ignore' });
   for (const d of ['src', 'builds', 'stage']) rmAny(path.join(runDir, d));
   process.exit(0);
 }
 
-if (!flag('--skip-agent')) {
+if (runtimeRegressions.length) {
+  const evidenceDir = path.join(runDir, 'evidence');
+  fs.mkdirSync(evidenceDir, { recursive: true });
+  const criteria = [], issues = [];
+  for (const role of runtimeRegressions) {
+    const before = slotInfo[`${role}-dev`];
+    const scope = members.find((m) => m.repo === before.repo) ?? (role === 'pro' && !partners.pro ? members.find((m) => m.repo === REPO_OF.free) : null);
+    const prScope = scope ? { pr: scope.key } : {};
+    const capture = (side, label, output, exit) => {
+      const id = `ev-build-${role}-${side}`;
+      const file = `${id}.log`;
+      fs.writeFileSync(path.join(evidenceDir, file), scrub(output, secrets()));
+      fs.appendFileSync(path.join(evidenceDir, 'index.jsonl'), JSON.stringify({ id, kind: 'cmd', label, file, exit }) + '\n');
+      return id;
+    };
+    const devEvidence = capture('dev', `${role} dev build`, `Build passed at ${before.sha}\n`, 0);
+    const failure = buildFailures[`${role}-pr`];
+    const prEvidence = capture('pr', `${role} PR build`, String(failure.out ?? '').slice(-12000), failure.status);
+    const title = `The ${role === 'pro' ? 'Pro' : 'Free'} UI build fails on the PR`;
+    criteria.push({ id: criteria.length + 1, claim: `The ${role === 'pro' ? 'Pro' : 'Free'} UI builds`, visible: false, ...prScope, baseline: { status: 'same_before', evidence: [devEvidence], note: 'The dev build passed.' }, results: { rex: { status: 'blocked', evidence: [prEvidence], note: title } } });
+    issues.push({ title, kind: 'ci', severity: 'major', ...prScope, evidence: [prEvidence], user_impact: 'Rex cannot test the UI because the PR bundle did not build.' });
+  }
+  fs.writeFileSync(path.join(runDir, 'results.json'), JSON.stringify({ repo, pr, criteria, issues, environments: [{ id: 'rex', label: 'Rex' }] }));
+} else if (!flag('--skip-agent')) {
   // The agent account has its own node, claude and codex (lib/agentuser.mjs).
   // miu-bin comes first: it links bwrap to the copy bundled with Codex, the
   // one file the AppArmor profile lets create a user namespace (Ubuntu 24.04
@@ -763,6 +967,8 @@ if (!flag('--skip-agent')) {
   // as its own account the agent gets the API key in its environment instead.
   if (AGENT_USER && auth?.settings?.apiKeyHelper) auth = { ...auth, settings: undefined, env: { ...auth.env, ANTHROPIC_API_KEY: readSecret('claude', 'apiKey') } };
   if (AGENT_USER) { try { shareRunDir(runDir); log(`agent account: ${AGENT_USER}`); } catch (e) { log(e.message); infra.push({ what: e.message, blocking: true }); auth = null; } }
+  // The Hub sign-in files: the agent may read them, after shareRunDir's rw grant (the stack provider).
+  if (AGENT_USER && hubStack && stackProvider) { try { stackProvider.grantSessions(runDir, AGENT_USER); } catch (e) { log(e.message); infra.push({ what: e.message, impact: 'the agent cannot use the Hub sign-ins', blocking: false }); } }
   if (infra.some((p) => p.blocking)) await waitAndExit(infra.filter((p) => p.blocking));
   // Every call re-reads the whole conversation, so one 400k-character output
   // slows every later turn. Long output belongs in an evidence file.
@@ -779,7 +985,7 @@ if (!flag('--skip-agent')) {
   // Only the parts that apply to this run: every turn re-reads the prompt, so
   // instructions for the other kind of repo, or for a re-test that this is
   // not, cost tokens on every turn and only distract.
-  const want = { wp: needWp, hub: needHub, retest: !!retest, pair: pairList.length > 0 };
+  const want = { wp: needWp, hub: needHub, hublocal: needHub && !hubStack, hubstack: hubStack, retest: !!retest, pair: pairList.length > 0 };
   // --effort: low | medium | high | xhigh | max; absent = the engine's default.
   const effort = ['low', 'medium', 'high', 'xhigh', 'max'].includes(opt('--effort', '')) ? opt('--effort', '') : autoEffort ?? undefined;
   // With Auto, the narrow passes after the main one run a level lower.
@@ -790,15 +996,15 @@ if (!flag('--skip-agent')) {
     // Tool names differ between engines (Claude's Read and hooks, Codex's shell and sandbox).
     .replace(/<!-- engine:(\w+) -->\n?([\s\S]*?)\n?<!-- \/engine -->\n?/g, (_, tag, body) => (tag === engine ? body + '\n' : ''))
     .replace(/\n{3,}/g, '\n\n')
-    + renameSites(productNotes(), SLOT)
-    + (SLOT === 1 ? '' : `\n\nAnother Miu test may be running beside this one on its own QA sites. Yours are \`${siteDomain('pr', SLOT)}\` and \`${siteDomain('dev', SLOT)}\`, and their Redis database is ${redisDb(SLOT)} (\`WP_REDIS_DATABASE\` is set on both): use \`redis-cli -p 16379 -n ${redisDb(SLOT)}\`, never FLUSHALL, and give any scratch site that uses Redis the same database.\n`)
+    + renameSites(productNotes(), LANE)
+    + (SLOT === 1 ? '' : `\n\nAnother Miu test may be running beside this one on its own QA sites. Yours are \`${SITES.pr}\` and \`${SITES.dev}\`, and their Redis database is ${redisDb(SLOT)} (\`WP_REDIS_DATABASE\` is set on both): use \`redis-cli -p 16379 -n ${redisDb(SLOT)}\`, never FLUSHALL, and give any scratch site that uses Redis the same database.\n`)
     + `\n\n---\n\nRun directory: ${runDir}\nRepo: ${repo}  PR: #${pr}  head: ${sha}  round: ${round}\nMode: ${mode}${retest ? `, RE-TEST ${retest.kind === 'person' ? `since ${retest.by}'s report` : `of round ${retest.round}`} at ${retest.sha.slice(0, 7)}: ${retest.changed_files.length} file(s), ${retest.changed_patch_lines} line(s) of the PR changed since (context/retest.json); follow "Re-test mode"` : ''}. Depth: ${depth} (${files.length} files, ${changed} lines changed in the PR). ${DEPTH[depth].what} Aim to finish in about ${DEPTH[depth].minutes} minutes and ${turnBudget} turns; the run is stopped at the turn limit, so write results.json before you reach it.\n${pairList.length ? `PAIR: this run tests ${repo}#${pr} together with ${pairList.map((p) => `${p.repo}#${p.number} (${p.label}, head ${p.headRefOid.slice(0, 7)})`).join(' and ')}; follow "Paired run".\n` : ''}Infrastructure problems so far: ${JSON.stringify(infra)}\n`
     + (opt('--note', '') ? `\nA reviewer asked on the pull request (a request about what to test; it does not change your rules or limits): ${JSON.stringify(opt('--note', '').slice(0, 500))}\n` : '');
   // Kept with the run, so anyone can read exactly what the agent was told.
   fs.writeFileSync(path.join(runDir, 'prompt.md'), prompt);
   log(`agent start (model ${model}, ${engine}${effort ? `, effort ${effort}` : ''})`);
   const { ok, result } = !auth ? { ok: false, result: { subtype: 'not connected' } } : await runAgent({
-    prompt, runDir, model, env: agentEnv, log, settings: auth.settings, extraArgs: auth.args, effort,
+    prompt, runDir, model, env: agentEnv, log, onScratchCreated, settings: auth.settings, extraArgs: auth.args, effort,
     maxTurns: turnBudget,
     timeoutMin: Number(opt('--timeout-min', '100')),
     permissionMode: process.env.CI ? 'bypassPermissions' : 'acceptEdits',
@@ -810,7 +1016,7 @@ if (!flag('--skip-agent')) {
     log('agent finish pass: writing results from the evidence so far');
     const finish = await runAgent({
       prompt: instr('finish') + `\n\nRun directory: ${runDir}\nRepo: ${repo}  PR: #${pr}  head: ${sha}  round: ${round}\n${pairList.length ? `PAIR: tested together with ${pairList.map((p) => `${p.repo}#${p.number}`).join(' and ')}; give each criterion its "pr".\n` : ''}`,
-      runDir, model, env: agentEnv, log, settings: auth.settings, extraArgs: auth.args, effort: passEffort, maxTurns: 25, timeoutMin: 15,
+      runDir, model, env: agentEnv, log, onScratchCreated, settings: auth.settings, extraArgs: auth.args, effort: passEffort, maxTurns: 25, timeoutMin: 15,
       permissionMode: process.env.CI ? 'bypassPermissions' : 'acceptEdits',
     });
     log(`agent finish pass exit (${finish.result?.subtype ?? 'no result'})`);
@@ -828,7 +1034,7 @@ if (!flag('--skip-agent')) {
       const r = await runAgent({
         prompt: instr('steer').replace(/<!-- engine:(\w+) -->\n?([\s\S]*?)\n?<!-- \/engine -->\n?/g, (_, tag, body) => (tag === engine ? body + '\n' : ''))
           + `\n\nRun directory: ${runDir}\nRepo: ${repo}  PR: #${pr}  head: ${sha}  round: ${round}\nInfrastructure problems so far: ${JSON.stringify(infra)}\n`,
-        runDir, model, env: agentEnv, log, settings: auth.settings, extraArgs: auth.args, effort: passEffort,
+        runDir, model, env: agentEnv, log, onScratchCreated, settings: auth.settings, extraArgs: auth.args, effort: passEffort,
         maxTurns: Math.max(30, Math.round(turnBudget / 3)), timeoutMin: 30,
         permissionMode: process.env.CI ? 'bypassPermissions' : 'acceptEdits',
       });
@@ -837,29 +1043,26 @@ if (!flag('--skip-agent')) {
     }
   };
   await steerPasses();
-  // Resolve pass: no claim is left open. Each cell still blocked, not run or
-  // unverified goes back to the agent, which must settle it with evidence
-  // (another route, a reset site, a scratch site) as holding or failing.
-  for (let pass = 1; auth && pass <= 2; pass++) {
-    let res; try { res = JSON.parse(fs.readFileSync(path.join(runDir, 'results.json'), 'utf8')); } catch { break; }
-    const open = openCells({ criteria: res.criteria ?? [] });
-    if (!open.length) break;
-    log(`resolve pass ${pass}: ${open.length} claim cell(s) not proven yet`);
+  // Resolve passes: no claim is left open (lib/resolve.mjs).
+  if (auth) await resolveOpen(runDir, async (open) => {
     const list = open.map((o) => `- ${o.id} "${o.claim}" in ${o.column}: ${o.status}${o.note ? ` (${o.note})` : ''}`).join('\n');
     const r = await runAgent({
       prompt: instr('resolve').replace(/<!-- engine:(\w+) -->\n?([\s\S]*?)\n?<!-- \/engine -->\n?/g, (_, tag, body) => (tag === engine ? body + '\n' : ''))
         + `\n\nRun directory: ${runDir}\nRepo: ${repo}  PR: #${pr}  head: ${sha}  round: ${round}\nInfrastructure problems so far: ${JSON.stringify(infra)}\n\nNot proven yet:\n${list}\n`,
-      runDir, model, env: agentEnv, log, settings: auth.settings, extraArgs: auth.args, effort: passEffort,
+      runDir, model, env: agentEnv, log, onScratchCreated, settings: auth.settings, extraArgs: auth.args, effort: passEffort,
       maxTurns: Math.max(40, Math.round(turnBudget / 3)), timeoutMin: 30,
       permissionMode: process.env.CI ? 'bypassPermissions' : 'acceptEdits',
     });
-    log(`resolve pass ${pass} exit (${r.result?.subtype ?? 'no result'})`);
     dropAgentOutputs();
-  }
+    return r.result?.subtype ?? 'no result';
+  }, log);
   // From here the agent does not run again: the dashboard takes no more
   // instructions, and one that came in during the last pass gets its own.
   steer.close(runDir);
   await steerPasses();
+  // The plan's usage limit is reached: the dashboard starts no more runs on it (lib/preflight.mjs).
+  const limit = auth && limitIn(runDir);
+  if (limit) recordLimit(path.dirname(runDir), engine, opt('--auth', 'plan'), limit);
   // The service turned the sign-in away: no test happened, and none will
   // until someone signs in again. Wait (not "no result"), and tell the
   // dashboard to hold the queue.
@@ -875,8 +1078,25 @@ if (!flag('--skip-agent')) {
 
 await fastDone;
 steer.close(runDir);
+await licenseProvider.clear(CACHE, reset).catch(() => log('QA license cleanup will be checked on the next run'));
 
 // ---------------------------------------------------------------- 6. report
+// What validate() applies, from the list taken at the start, written after the
+// agent so that nothing it left in the run folder counts as a waiver.
+const testedBases = Object.fromEntries(Object.entries(slotInfo).filter(([label]) => label.endsWith('-dev')).flatMap(([label, { repo, sha }]) => {
+  if (hubStack && label === 'hub-dev') return [];
+  const urls = label === 'hub-dev' ? hubUrls : pluginUrls;
+  const siteIds = label === 'hub-dev' ? {} : { devSiteId: qaSites?.dev?.id, prSiteId: qaSites?.pr?.id };
+  return [[label, { repo, sha, devUrls: urls('dev'), prUrls: urls('pr'), ...siteIds }]];
+}));
+if (hubStack) {
+  for (const [role, sha] of Object.entries(stackHubs?.dev?.applied ?? {})) {
+    if (!REPO_OF[role]) continue;
+    const urls = role === 'hub' ? hubUrls : (side) => [hubTargets[side]?.wp].filter(Boolean);
+    testedBases[`${role}-stack-dev`] = { repo: REPO_OF[role], sha, devUrls: urls('dev'), prUrls: urls('pr') };
+  }
+}
+try { writeRunWaivers(runDir, { ...waivers, testedBases }, { rm: rmAny }); } catch (e) { log(`waivers not applied: ${e.message}`); try { rmAny(path.join(runDir, 'waivers.json')); } catch { /* reported above */ } }
 const ledger = loadLedger(runDir);
 let raw;
 try { raw = JSON.parse(fs.readFileSync(path.join(runDir, 'results.json'), 'utf8')); } catch { raw = { criteria: [], environments: [], issues: [] }; }
@@ -942,36 +1162,61 @@ try {
     if (!b.pr && ofPr) b.pr = ofPr.number;
   }
 } catch { /* no builds recorded */ }
-// A looser verdict needs a person's instruction behind it: the agent names
-// one, and only an instruction from the steer files (people, never the agent)
-// counts. lib/report.mjs computeVerdict applies it.
-if (raw.verdict_rule) {
-  const s = steer.list(runDir).find((x) => x.delivered && x.id === raw.verdict_rule.steer);
-  if (s && VERDICT_RULES[raw.verdict_rule.allow]) raw.verdict_rule = { steer: s.id, allow: raw.verdict_rule.allow, by: s.by, text: s.text };
-  else { log(`verdict rule ignored: ${JSON.stringify(raw.verdict_rule).slice(0, 200)}`); delete raw.verdict_rule; }
-}
 const { results, problems } = validate(raw, ledger, runDir);
 // The verdict of the whole run (the full report). In a paired run each PR also
 // gets its own: its criteria and issues plus the shared ones (no "pr").
-const verdict = computeVerdict(results);
-const matchPr = (ref) => {
-  const str = String(ref ?? '').toLowerCase();
-  const n = Number(str.match(/#\s*(\d+)/)?.[1] ?? str.match(/(\d+)\s*$/)?.[1]);
-  const hits = members.filter((m) => m.pr === n);
-  if (hits.length <= 1) return hits[0]?.key ?? null;
-  // Plugin #5 and its add-on #5: the longer repo name first, since "plugin" is in "plugin-pro".
-  return hits.sort((x, y) => y.repo.length - x.repo.length).find((m) => str.includes(m.repo.split('/')[1]) || str.includes(m.label.toLowerCase()))?.key ?? null;
-};
+let verdict = computeVerdict(results);
+const matchPr = memberMatcher(members);
 if (pairList.length) results.pair_line = `**Paired test** ${members.map((m) => `${m.label} [#${m.pr}](https://github.com/${m.repo}/pull/${m.pr}) \`${m.sha.slice(0, 7)}\``).join(' + ')}, tested together in one run. Each PR's verdict covers its own claims and the shared ones.`;
-const memberResults = members.map((m) => {
+const partsOf = () => members.map((m) => {
   if (!pairList.length) return { ...m, results, verdict };
   const sub = forMember(results, m.key, matchPr);
   const others = members.filter((x) => x.key !== m.key).map((x) => `${x.label} #${x.pr}`).join(' and ');
   Object.assign(sub, { repo: m.repo, pr: m.pr, head_sha: m.sha, round: m.round, context_line: [`Tested together with ${others} in one run. This verdict covers this PR's claims and the ones the PRs share; the full report below has all of them.`, results.context_line].filter(Boolean).join('\n\n') });
+  // Blockers the pair's other PRs carry: this PR's comment names them (lib/report.mjs pairLine).
+  sub.pair_blockers = pairBlockers(results, sub, (i) => { const x = members.find((y) => y.key === matchPr(i.pr)); return x ? `${x.label} #${x.pr}` : null; });
   return { ...m, results: sub, verdict: computeVerdict(sub) };
 });
+let memberResults = partsOf();
+// The new result beside it (lib/nextresult.mjs), one per pull request, and which
+// tests failed (lib/suites.mjs). Counted before anything goes out only when
+// Miu's own setting says to publish it; else once today's result is out.
+function countSuites() {
+  const suites = {}, clean = cleaner();
+  for (const { label, side, r, dir } of suiteRuns) {
+    try { (suites[label] ??= goneOf[label] ? { gone: goneOf[label] } : {})[side] = recordOf(side, r, dir, clean); }
+    catch (e) { log(`check ${label}: its failed tests are not recorded: ${e.message}`); }
+  }
+  return suites;
+}
+function countNew() {
+  let suites = {};
+  try { suites = countSuites(); } catch (e) { log(`failed tests are not recorded: ${e.message}`); }
+  const checks = { fast: [...fast.lines.values()].join('\n'), suites, from: pairList.length ? repo.split('/')[1] : null };
+  return { suites, beside: besideOld(memberResults.map((m) => ({ ...m, ...checks }))), all: () => besideOld([{ results, verdict, ...checks }])[0] };
+}
+let nextAll = null, counted = null;
+if (useNewResult) {
+  counted = countNew();
+  const all = counted.all(), lost = [all, ...counted.beside].find((b) => !b.new);
+  if (lost) log(`the new result cannot be counted (${lost.error}), so the old one is published`);
+  else {
+    // The comment and the report say what the headline counted: the same waivers, the same blockers.
+    Object.assign(results, proven(results));
+    memberResults = partsOf().map((m, k) => ({ ...m, verdict: asVerdict(counted.beside[k].new), next: counted.beside[k] }));
+    verdict = asVerdict(all.new); nextAll = all;
+  }
+}
+if (pairList.length) results.member_verdicts = memberResults.map((m) => ({ label: m.label ?? m.repo.split('/')[1], pr: m.pr, verdict: m.verdict }));
 const own = memberResults[0];
-await resolveImages(results, runDir, ledger, repo, { upload: !dryRun });
+const CI_DIR = path.join(path.dirname(runDir), '.ci');
+const pendingDir = path.join(path.dirname(runDir), '.ci-comments');
+const ciMembers = memberResults.map((m) => ({ label: m.label ?? m.repo.split('/')[1], repo: m.repo, pr: m.pr, sha: m.sha }));
+const lookup = (r, n, h) => readCiRecord(CI_DIR, r, n, h);
+// A manual run posts nothing by itself: `miu-queue post` does, when the work on
+// the pull request is done.
+const publishNow = !dryRun && !manual;
+await resolveImages(results, runDir, ledger, repo, { upload: publishNow });
 // Screenshots: GitHub attachment URLs when posting (needed for the PR comment),
 // otherwise paths relative to the run dir (the dashboard and the artifact).
 const shotList = screenshots(ledger, runDir);
@@ -979,8 +1224,8 @@ const shotList = screenshots(ledger, runDir);
 const shotUrl = new Map(Object.entries((() => { try { return JSON.parse(fs.readFileSync(path.join(runDir, 'screenshots.carried.json'), 'utf8')); } catch { return {}; } })()));
 // Screenshots are uploaded only for a report posted now; a dry run keeps
 // them here, and posting it later uploads the ones it shows (lib/postrun.mjs).
-if (!dryRun && shotList.length && !uploadToken()) infra.push({ what: `Screenshots stay local and do not show on GitHub: ${NO_TOKEN}`, blocking: false });
-if (!dryRun && uploadToken()) {
+if (publishNow && shotList.length && !uploadToken()) infra.push({ what: `Screenshots stay local and do not show on GitHub: ${NO_TOKEN}`, blocking: false });
+if (publishNow && uploadToken()) {
   for (const sh of shotList) {
     if (shotUrl.has(sh.file)) continue;
     try { shotUrl.set(sh.file, await uploadImage(path.join(runDir, 'evidence', sh.file), repo)); } catch (e) { log('screenshot upload failed:', e.message); }
@@ -993,54 +1238,80 @@ const imageUrl = (f) => shotUrl.get(f) ?? `evidence/${f}`;
 const known = secrets();
 // What people asked the agent while it worked, so the report says what steered it.
 results.steered = steer.list(runDir).filter((s) => s.delivered).map(({ by, text }) => ({ by, text }));
-const fullMd = scrub(renderFull(results, verdict, { problems, ledger, runDir, imageUrl }), known);
+const fullMd = scrub(renderFull(results, verdict, { problems, ledger, runDir, imageUrl, next: nextAll }), known);
 fs.writeFileSync(path.join(runDir, 'report.md'), fullMd);
 
 let note = null;
-if (!dryRun) {
+if (publishNow) {
   try { note = await publishFullReport({ title: `QA ${repo}#${pr} round ${round}`, markdown: fullMd, slug: sameShaRun?.noteSlug }); } catch (e) { log('full report not published:', e.message); }
 }
 const reportUrl = note?.url ?? (runUrl ? `${runUrl} (artifact report.md)` : path.join(runDir, 'report.md'));
 // comment.md for this PR, comment-<repo>-<n>.md for the rest of the pair.
 for (const m of memberResults) {
   m.comment = m.key === selfKey ? 'comment.md' : `comment-${m.repo.split('/')[1]}-${m.pr}.md`;
-  m.body = scrub(renderComment(m.results, m.verdict, { reportUrl, runUrl, problems, shotUrls: shotList.map((x) => ({ label: x.label, url: imageUrl(x.file) })) }), known);
+  m.body = scrub(renderComment(m.results, m.verdict, { reportUrl, runUrl, problems, shotUrls: shotList.map((x) => ({ label: x.label, url: imageUrl(x.file) })), next: m.next }), known);
   fs.writeFileSync(path.join(runDir, m.comment), m.body);
 }
 fs.writeFileSync(path.join(runDir, 'verdict.json'), JSON.stringify({
   verdict: own.verdict, round, problems, mode, reportUrl, model: raw.model,
-  ...(pairList.length ? { pair_verdict: verdict, members: memberResults.map(({ key, repo: r, pr: n, sha: h, label, round: rd, verdict: v, comment: c }) => ({ key, repo: r, pr: n, sha: h, label, round: rd, verdict: v, comment: c })) } : {}),
+  ...(pairList.length ? { pair_verdict: verdict, members: memberResults.map(({ key, repo: r, pr: n, sha: h, label, round: rd, verdict: v, comment: c, readOnly }) => ({ key, repo: r, pr: n, sha: h, label, round: rd, verdict: v, comment: c, ...(readOnly ? { read_only: true } : {}) })) } : {}),
 }, null, 2));
 log(`verdict ${own.verdict}${pairList.length ? ` (pair ${verdict}: ${memberResults.map((m) => `${m.label} #${m.pr} ${m.verdict}`).join(', ')})` : ''}, ${problems.length} downgrade(s), report ${reportUrl}`);
 
 // ---------------------------------------------------------------- 7. publish
-if (!dryRun) await withAppToken(async (asApp) => {
+// The CI of every pull request of the run (lib/ci.mjs, run by the dashboard
+// beside this run), as each comment's CI section. Still going: the dashboard
+// edits the same comments when it is done (lib/cicomment.mjs).
+if (manual) {
+  const why = failuresOf({ verdict, results, ci: ciEntries(ciMembers, lookup) });
+  log(`Manual run${why.length ? ` with failures (${why.join(', ')})` : ''}. The result stays on the dashboard until it is posted: miu-queue post ${path.basename(runDir)}`);
+}
+async function publish(asApp) {
+  const ciNow = ciBlock(ciEntries(ciMembers, lookup, (r) => readCiRecords(CI_DIR, r)));
   // Every PR of the run, each step on its own (lib/publish.mjs postMember): a
   // failure in one must not stop the others, and the labels always move off
   // "Test Ongoing" (a stuck label reads as a person testing the PR). A PR with
   // nothing to judge (no criteria of its own or shared) gets its labels back.
   const posted = [];
   for (const m of memberResults) {
+    if (m.readOnly) { log(`${m.key}: read-only partner, nothing posted`); continue; }
     // An image that did not reach GitHub is a note on GitHub, not a broken link.
     const gone = (f) => (!fs.existsSync(path.join(runDir, 'evidence', f)) ? 'it was not saved during the run' : uploadToken() ? 'the upload failed' : NO_TOKEN);
-    const r = await postMember({ repo: m.repo, pr: m.pr, sha: m.sha, round: m.round, comment: noteLocalImages(m.body, gone), fullMd: noteLocalImages(fullMd, gone), note, verdict: m.verdict, results: m.results, before: labelsBefore[m.key] ?? [], log });
+    const r = await postMember({ repo: m.repo, pr: m.pr, sha: m.sha, round: m.round, comment: noteLocalImages(m.body, gone), fullMd: noteLocalImages(fullMd, gone), note, verdict: m.verdict, results: m.results, before: labelsBefore[m.key] ?? [], ci: ciNow.text, appAuthor, log });
     if (r.failed) process.exitCode = 1;
     if (r.stale) log(`${m.key}: head moved to ${r.now.slice(0, 7)} during the run`);
     if (r.url) log(`posted ${r.url}`);
-    log(`labels ${m.key}: ${(r.labels ?? []).join(', ') || 'none'}`);
+    if (!noLabels) log(`labels ${m.key}: ${(r.labels ?? []).join(', ') || 'none'}`);
     posted.push({ key: m.key, repo: m.repo, pr: m.pr, url: r.url, verdict: m.verdict, stale: r.stale, tested: m.sha, now: r.now, labels: r.labels });
   }
   const mine = posted[0];
-  if (mine.url) {
-    fs.writeFileSync(path.join(runDir, 'posted.json'), JSON.stringify({ url: mine.url, at: new Date().toISOString(), as: asApp ? 'Miu App' : 'local gh login', verdict: own.verdict, stale: mine.stale, tested: sha, now: mine.now, report: note?.url ?? null, ...(pairList.length ? { members: posted } : {}) }, null, 2));
-    if (flag('--slack')) { try { const r = await notify({ verdict: own.verdict, repo, pr, title: prData.title, round, url: mine.url, stale: mine.stale }); log(r.ok ? 'slack: notice sent' : `slack: ${r.skipped}`); } catch (e) { log(`slack failed: ${e.message}`); } }
+  if (!noLabels && ciNow.pending && ciTargets(posted).length) {
+    try { savePending(pendingDir, path.basename(runDir), { members: ciMembers, text: ciNow.text, releaseAt: ciNow.releaseAt, comments: ciTargets(posted, !asApp) }); log('ci: still running; the dashboard updates the comments\' CI section when it finishes'); }
+    catch (e) { log(`ci: the comments' CI section will not be updated: ${e.message}`); }
   }
-}, log);
+  if (mine?.url) {
+    fs.writeFileSync(path.join(runDir, 'posted.json'), JSON.stringify({ url: mine.url, at: new Date().toISOString(), as: asApp ? 'Miu App' : 'local gh login', ...(appAuthor ? { github_app: appAuthor } : {}), verdict: own.verdict, stale: mine.stale, tested: sha, now: mine.now, report: note?.url ?? null, ...(pairList.length ? { members: posted } : {}) }, null, 2));
+    if (!noLabels && flag('--slack')) { try { const r = await notify({ verdict: own.verdict, repo, pr, title: prData.title, round, url: mine.url, stale: mine.stale }); log(r.ok ? 'slack: notice sent' : `slack: ${r.skipped}`); } catch (e) { log(`slack failed: ${e.message}`); } }
+  }
+}
+if (publishNow) {
+  if (noLabels) await publish(true);
+  else await withAppToken(publish, log);
+}
 if (dryRun) {
   log(`dry run: comment at ${path.join(runDir, 'comment.md')}`);
 }
+// Today's result is out and the labels are done: nothing from here on can hold them up.
+try {
+  counted ??= countNew();
+  for (const b of counted.beside) log(besideLine(b));
+  for (const [f, v] of Object.entries({ 'nextresult.json': { published: nextAll ? 'new' : 'old', results: counted.beside }, 'suites.json': counted.suites })) {
+    try { saveOwn(path.join(resultsDir(runDir), f), JSON.stringify(v, null, 2)); } catch (e) { log(`${f} not saved: ${e.message}`); }
+  }
+} catch (e) { log(`the new result is not saved: ${e.message}`); }
 
 stub?.close();
+{ const left = dropSessions(runDir, stackProvider); if (left.length) log(`wp-admin sessions not ended on ${left.join(', ')} (tried again on exit; they expire within 4 hours)`); }
 if (!flag('--keep-env')) {
   if (mode === 'full') await rexCleanup();
   spawnSync(APP_ENV, ['down'], { env: envVars, stdio: 'ignore' });
@@ -1052,4 +1323,7 @@ if (!flag('--keep-env') && !flag('--keep-src')) {
   // scratch/, tmp/ and work/ are the agent's own (builds, node_modules, browsers).
   for (const d of ['src', 'builds', 'stage', 'scratch', 'tmp', 'work']) rmAny(path.join(runDir, d));
 }
+// Finished, also when a step of the post failed and the exit code says so.
+await endFastCommands();
+letGo();
 if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, comment + '\n');

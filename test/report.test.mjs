@@ -37,8 +37,8 @@ test('a pass with no evidence is downgraded and cannot make the run OK', () => {
   const { results, problems, verdict } = judge(base([{ id: 1, claim: 'x', results: { A: { status: 'pass' } } }]));
   assert.equal(results.criteria[0].results.A.status, 'unverified');
   assert.ok(problems.some((p) => p.includes('no captured evidence')));
-  // Not proven counts against the PR; there is no "inconclusive".
-  assert.equal(verdict, 'not_ok');
+  // Nothing proven either way and nothing found: no usable evidence.
+  assert.equal(verdict, 'no_result');
 });
 
 test('evidence ids that were never captured do not count', () => {
@@ -56,12 +56,14 @@ test('minor issues alone keep the verdict OK', () => {
   assert.equal(judge(r).verdict, 'ok');
 });
 
-test('a failed criterion is at least partially OK', () => {
+test('a failed criterion alone does not fail the PR; the comment counts it', () => {
   const r = base([
     { id: 1, claim: 'x', results: { A: { status: 'pass', evidence: ['ev-001'] } } },
     { id: 2, claim: 'y', results: { A: { status: 'fail', evidence: ['ev-001', 'ev-002'] } } },
   ]);
-  assert.equal(judge(r).verdict, 'partial');
+  const { results, verdict, problems } = judge(r);
+  assert.equal(verdict, 'ok');
+  assert.match(renderComment(results, verdict, { problems }), /^## ✅ FOUND OK\n\nNo release blockers found\. Passed with 1 failed criterion, listed below\./);
 });
 
 test('a confirmed blocker is NOT OK', () => {
@@ -78,13 +80,15 @@ test('a blocker with no evidence is shown as unconfirmed and does not block', ()
   assert.equal(verdict, 'ok');
 });
 
-test('claims the run could not settle count against the PR, never inconclusive', () => {
+test('claims the run could not settle are counted, they do not fail the PR', () => {
   const r = base([
     { id: 1, claim: 'x', results: { A: { status: 'pass', evidence: ['ev-001'] } } },
     { id: 2, claim: 'y', results: { A: { status: 'blocked' } } },
     { id: 3, claim: 'z', results: { A: { status: 'blocked' } } },
   ], [], { infra_problems: [{ what: 'MariaDB never became healthy', blocking: true }] });
-  assert.equal(judge(r).verdict, 'partial');
+  const { results, verdict, problems } = judge(r);
+  assert.equal(verdict, 'ok');
+  assert.match(renderComment(results, verdict, { problems }), /Passed with 2 unverified criteria/);
 });
 
 test('the comment uses the team headings and labels the run as automated', () => {
@@ -129,7 +133,8 @@ test('a claim that was not reproduced on dev cannot pass', () => {
   const { results, problems, verdict } = judge(r);
   assert.equal(results.criteria[0].results.A.status, 'unverified');
   assert.ok(problems.some((p) => p.includes('not reproduced on dev')));
-  assert.equal(verdict, 'not_ok');
+  // Its only claim is not proven, and nothing was found: no result.
+  assert.equal(verdict, 'no_result');
 });
 
 test('"not applicable" is no longer a baseline', () => {
@@ -161,10 +166,14 @@ test('every claim proven with only a minor issue is OK, screenshots or not', () 
   assert.equal(judge(r, dir).verdict, 'ok');
 });
 
-test('a major issue still makes it partially OK', () => {
+test('a major issue is listed with the pass, it does not fail the PR', () => {
   const r = base([{ id: 1, claim: 'x', results: { A: { status: 'pass', evidence: ['ev-001'] } } }],
     [{ severity: 'major', title: 'breaks for guests', evidence: ['ev-001', 'ev-002'] }]);
-  assert.equal(judge(r).verdict, 'partial');
+  const { results, verdict, problems } = judge(r);
+  assert.equal(verdict, 'ok');
+  const md = renderComment(results, verdict, { problems });
+  assert.match(md, /Passed with 1 major finding, listed below/);
+  assert.match(md, /\*\*breaks for guests\*\*/);
 });
 
 test('a failure seen once is not reported as a failure', () => {
@@ -221,37 +230,40 @@ test('a claim the QA machine cannot test is listed as not tested and does not ho
 test('an untestable claim with no reason, or too many of them, counts as not proven', () => {
   const pass = (id) => ({ id, claim: `c${id}`, baseline: { status: 'reproduced', evidence: ['ev-001'] }, visible: false, results: { A: { status: 'pass', evidence: ['ev-002'] } } });
   const vague = judge(base([pass(1), pass(2), pass(3), { id: 4, claim: 'x', visible: false, results: { A: { status: 'untestable', note: 'no' } } }]));
-  assert.equal(vague.verdict, 'partial');
+  assert.equal(vague.verdict, 'ok');
+  assert.equal(vague.results.criteria[3].results.A.status, 'blocked');
   const many = judge(base([pass(1), ...[2, 3].map((id) => ({ id, claim: `u${id}`, visible: false, results: { A: { status: 'untestable', needs: 'author', note: 'needs the author\'s Astra page and media' } } }))]));
-  assert.equal(many.verdict, 'partial');
+  assert.equal(many.verdict, 'ok');
+  assert.match(renderComment(many.results, many.verdict, { problems: many.problems }), /Passed with 2 unverified criteria/);
   assert.match(many.problems.join('\n'), /more than a run may set aside/);
 });
 
-test('a person\'s "pass if no blocker" turns an unproven or minor-only run into OK, and the comment says whose rule it was', () => {
-  const crit = [
-    { id: 1, claim: 'works', results: { A: { status: 'pass', evidence: ['ev-002'] } } },
-    { id: 2, claim: 'slack', results: { A: { status: 'blocked', note: 'no webhook' } } },
-  ];
-  const minor = [{ severity: 'minor', title: 'old feedback stays', evidence: ['ev-002'] }];
-  assert.equal(judge(base(crit, minor)).verdict, 'partial');
-  const rule = { steer: 's1', allow: 'non_blocker', by: 'akash', text: 'if no blocker then pass it' };
-  const { results, verdict } = judge(base(crit, minor, { verdict_rule: rule }));
-  assert.equal(verdict, 'ok');
-  const body = renderComment(results, verdict, { problems: [] });
-  assert.match(body, /FOUND OK/);
-  assert.match(body, /akash's instruction/);
-  assert.match(body, /old feedback stays/);
-  // A blocker still fails it.
-  assert.equal(judge(base(crit, [{ severity: 'blocker', title: 'b', evidence: ['ev-001', 'ev-002'] }], { verdict_rule: rule })).verdict, 'not_ok');
-  // "unproven" excuses the open claim, not a failed one.
-  assert.equal(judge(base(crit, [], { verdict_rule: { ...rule, allow: 'unproven' } })).verdict, 'ok');
-  assert.equal(judge(base([...crit, { id: 3, claim: 'f', results: { A: { status: 'fail', evidence: ['ev-001', 'ev-002'] } } }], [], { verdict_rule: { ...rule, allow: 'unproven' } })).verdict, 'partial');
-});
-
-test('a rule that changes nothing adds no line', () => {
-  const crit = [{ id: 1, claim: 'works', results: { A: { status: 'pass', evidence: ['ev-002'] } } }];
-  const { results, verdict } = judge(base(crit, [], { verdict_rule: { steer: 's1', allow: 'non_blocker', by: 'akash', text: 'x' } }));
-  assert.doesNotMatch(renderComment(results, verdict, { problems: [] }), /instruction/);
+test('a paired PR\'s OK never reads as the run\'s while the full report says FAIL', async () => {
+  const { renderFull, forMember, pairBlockers } = await import('../lib/report.mjs');
+  const dir = runDir();
+  const pass = { status: 'pass', evidence: ['ev-001', 'ev-002'] };
+  // #1088 on 12-01: Free's own claims pass, Pro's licence blocker belongs to Pro #436.
+  const all = base([{ id: 1, claim: 'Free claim', results: { A: pass } }, { id: 2, claim: 'Pro claim', pr: 'Pro #436', results: { A: pass } }], [
+    { title: 'Pro profiles apply with an inactive licence.', severity: 'blocker', pr: 'Pro #436', evidence: ['ev-001', 'ev-002'] },
+    { title: 'Saving Cache settings undoes the import.', severity: 'major', pr: 'xspeed #1088', evidence: ['ev-001', 'ev-002'] },
+  ]);
+  const { results } = validate(all, loadLedger(dir), dir);
+  assert.equal(computeVerdict(results), 'not_ok');
+  const keyOf = (ref) => (/436/.test(ref) ? 'pro' : /1088/.test(ref) ? 'free' : null);
+  const free = forMember(results, 'free', keyOf);
+  free.pair_blockers = pairBlockers(results, free, (i) => (keyOf(i.pr) === 'pro' ? 'Pro #436' : null));
+  assert.deepEqual(free.pair_blockers, ['Pro #436']);
+  assert.equal(computeVerdict(free), 'ok', 'Free\'s own verdict stays OK');
+  const comment = renderComment(free, 'ok', { problems: [] });
+  assert.match(comment, /^## ❌ Paired run failed\n\nThis PR passed the release-blocker check\. Passed with 1 major finding, listed below\.\n\nPro #436 has 1 release blocker\. The full report covers both PRs\./);
+  assert.doesNotMatch(comment, /FOUND OK|No release blockers found/);
+  // The full report gives the run's verdict and each PR's own.
+  results.member_verdicts = [{ label: 'xspeed', pr: 1088, verdict: 'ok' }, { label: 'Pro', pr: 436, verdict: 'not_ok' }];
+  const full = renderFull(results, 'not_ok', { problems: [], ledger: loadLedger(dir), runDir: dir });
+  assert.match(full, /## Verdict: FAIL, 1 blocker \+ 1 other\n\nEach PR's own verdict: xspeed #1088 FOUND OK, Pro #436 FOUND NOT OK\./);
+  // A PR tested alone, or a pair with no blocker elsewhere: as before.
+  const alone = base([{ id: 1, claim: 'c', results: { A: pass } }], [{ title: 'm', severity: 'major', evidence: ['ev-001', 'ev-002'] }]);
+  assert.match(renderComment(validate(alone, loadLedger(dir), dir).results, 'ok', { problems: [] }), /^## ✅ FOUND OK\n\nNo release blockers found\. Passed with 1 major finding/);
 });
 
 test('a screenshot that is only on GitHub still proves a finished run, not one being judged', () => {
